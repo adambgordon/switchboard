@@ -41,8 +41,21 @@ const setCommandLineTools = (installed: boolean): void => {
   else rmSync(join(state, 'clt'), { force: true })
 }
 
-const addBrew = (installs = '27.0.0'): void =>
-  stub('brew', `log "brew $*"\n[ "$1 $2" = "install node" ] && printf '%s\\n' '${installs}' > "$STUB_STATE/node-version"\nexit 0`)
+// Homebrew installs a formula as keg-only: its node lands in the formula's own prefix, which isn't on
+// PATH, so the installer only finds it through `brew --prefix`.
+const addBrew = (installs = '26.0.0'): void =>
+  stub(
+    'brew',
+    [
+      'log "brew $*"',
+      'keg="$STUB_STATE/Homebrew Kegs/$2"',
+      'case "$1" in',
+      `  install) [ ! -e "$STUB_STATE/brew-fails" ] || exit 1; mkdir -p "$keg/bin"; printf '#!/bin/sh\\necho v${installs}\\n' > "$keg/bin/node"; chmod +x "$keg/bin/node";;`,
+      '  --prefix) [ -d "$keg" ] || exit 1; echo "$keg";;',
+      'esac'
+    ].join('\n')
+  )
+const keg = (formula: string): string => join(state, 'Homebrew Kegs', formula)
 
 // nvm is a shell function that nvm.sh defines. `nvm install` reads .nvmrc in the current folder.
 const addNvm = (nvmDir = join(home, '.nvm')): void => {
@@ -92,7 +105,8 @@ beforeEach(() => {
     ].join('\n')
   )
   stub('node', '[ -e "$STUB_STATE/node-version" ] || exit 127\n[ "$1" = --version ] && printf \'v%s\\n\' "$(cat "$STUB_STATE/node-version")"\nexit 0')
-  stub('npm', 'log "npm $* in $PWD with node $(cat "$STUB_STATE/node-version")"')
+  // Setup runs, and records, whichever node is first on PATH.
+  stub('npm', 'v=$(node --version)\nlog "npm $* in $PWD with node ${v#v} from $(command -v node)"')
   setCommandLineTools(true)
   setNode('26.1.0')
 })
@@ -117,6 +131,8 @@ const ranSetup = (): boolean => calls().some((c) => c.startsWith('npm '))
 
 describe('install.sh', () => {
   const clone = (): string => join(home, '.switchboard')
+  const setupIn = (dir: string, version: string, node = join(bin, 'node')): string =>
+    `npm run setup in ${dir} with node ${version} from ${node}`
 
   it('stops on anything but macOS, before running anything', () => {
     stub('uname', 'log "uname $*"\necho Linux')
@@ -134,7 +150,7 @@ describe('install.sh', () => {
       'sleep 5',
       'sleep 5',
       `git clone -q ${REPO} ${clone()}`,
-      `npm run setup in ${clone()} with node 26.1.0`
+      setupIn(clone(), '26.1.0')
     ])
   })
 
@@ -150,7 +166,7 @@ describe('install.sh', () => {
     expect(calls()).toEqual([
       'xcode-select -p',
       `git clone -q ${REPO} ${clone()}`,
-      `npm run setup in ${clone()} with node 26.1.0`
+      setupIn(clone(), '26.1.0')
     ])
   })
 
@@ -158,7 +174,7 @@ describe('install.sh', () => {
     const dir = join(root, 'My Apps', 'switchboard')
     expect(install({ SWITCHBOARD_DIR: dir }).status).toBe(0)
     expect(calls()).toContain(`git clone -q ${REPO} ${dir}`)
-    expect(calls()).toContain(`npm run setup in ${dir} with node 26.1.0`)
+    expect(calls()).toContain(setupIn(dir, '26.1.0'))
     expect(existsSync(clone())).toBe(false)
   })
 
@@ -176,7 +192,7 @@ describe('install.sh', () => {
     expect(calls()).toEqual([
       'xcode-select -p',
       `git -C ${clone()} pull -q --ff-only`,
-      `npm run setup in ${clone()} with node 26.1.0`
+      setupIn(clone(), '26.1.0')
     ])
   })
 
@@ -199,20 +215,21 @@ describe('install.sh', () => {
     expect(readdirSync(clone())).toEqual(['notes.txt'])
   })
 
-  it.each(['26.0.0', '27.3.0'])('uses an installed Node %s, as new as .nvmrc or newer', (version) => {
+  it.each(['26.0.0', '26.9.2'])('uses an installed Node %s, the major .nvmrc names', (version) => {
     setNode(version)
     addNvm()
     addBrew()
     expect(install().status).toBe(0)
     expect(calls().some((c) => c.startsWith('nvm') || c.startsWith('brew') || c === 'source nvm.sh')).toBe(false)
-    expect(calls()).toContain(`npm run setup in ${clone()} with node ${version}`)
+    expect(calls()).toContain(setupIn(clone(), version))
   })
 
   it.each([
-    ['in ~/.nvm', null],
-    ['in NVM_DIR', 'nvm-home']
-  ])('installs Node with nvm %s when Node is too old, in preference to Homebrew', (_where, custom) => {
-    setNode('24.2.0')
+    ['in ~/.nvm', '24.2.0', null],
+    ['in NVM_DIR', '24.2.0', 'nvm-home'],
+    ['in ~/.nvm', '27.3.0', null]
+  ])('installs Node with nvm %s when Node is %s, in preference to Homebrew', (_where, installed, custom) => {
+    setNode(installed)
     const nvmDir = custom ? join(root, custom) : join(home, '.nvm')
     addNvm(nvmDir)
     addBrew()
@@ -222,38 +239,69 @@ describe('install.sh', () => {
       `git clone -q ${REPO} ${clone()}`,
       'source nvm.sh',
       `nvm install in ${clone()}`,
-      `npm run setup in ${clone()} with node 26.0.0`
+      setupIn(clone(), '26.0.0')
     ])
   })
 
-  it('installs Node with Homebrew when there is no nvm', () => {
-    setNode(null)
+  it.each([
+    ['missing', null],
+    ['too old', '24.2.0'],
+    ['too new', '27.3.0']
+  ])('installs the pinned Node with Homebrew when Node is %s and there is no nvm', (_why, installed) => {
+    setNode(installed)
     addBrew()
     expect(install().status).toBe(0)
     expect(calls()).toEqual([
       'xcode-select -p',
       `git clone -q ${REPO} ${clone()}`,
-      'brew install node',
-      `npm run setup in ${clone()} with node 27.0.0`
+      'brew install node@26',
+      'brew --prefix node@26',
+      setupIn(clone(), '26.0.0', join(keg('node@26'), 'bin', 'node'))
     ])
   })
 
-  it('stops with the commands to run when there is neither nvm nor Homebrew', () => {
-    setNode('24.2.0')
+  it.each([
+    ['too old', '24.2.0'],
+    ['too new', '27.3.0']
+  ])('stops with the commands to run when Node is %s and there is neither nvm nor Homebrew', (_why, installed) => {
+    setNode(installed)
     const r = install()
     expect(r.status).toBe(1)
-    expect(r.err).toContain('needs Node 26 or newer')
-    expect(r.err).toContain('brew install node')
+    expect(r.err).toContain('needs Node 26.')
+    expect(r.err).toContain('/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"')
     expect(r.err).toContain('https://nodejs.org')
     expect(ranSetup()).toBe(false)
   })
 
-  it('stops when the Node it installed is still too old', () => {
+  it('stops when the Node it installed is still not the pinned major', () => {
     setNode(null)
     addBrew('25.4.0')
     const r = install()
     expect(r.status).toBe(1)
-    expect(calls()).toContain('brew install node')
+    expect(calls()).toContain('brew install node@26')
+    expect(ranSetup()).toBe(false)
+  })
+
+  it('stops when Homebrew cannot install the pinned Node', () => {
+    setNode(null)
+    addBrew()
+    writeFileSync(join(state, 'brew-fails'), '')
+    const r = install()
+    expect(r.status).toBe(1)
+    expect(r.err).toContain('Homebrew could not install node@26')
+    expect(ranSetup()).toBe(false)
+  })
+
+  it('stops when .nvmrc does not name a Node major', () => {
+    makeClone(clone())
+    writeFileSync(join(clone(), '.nvmrc'), 'lts/*\n')
+    addNvm()
+    addBrew()
+    const r = install()
+    expect(r.status).toBe(1)
+    expect(r.err).toContain('.nvmrc')
+    expect(r.err).toContain('should name a Node major version')
+    expect(calls().some((c) => c.startsWith('nvm') || c.startsWith('brew') || c === 'source nvm.sh')).toBe(false)
     expect(ranSetup()).toBe(false)
   })
 

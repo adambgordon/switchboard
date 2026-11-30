@@ -31,15 +31,21 @@ try {
   console.warn('  Switchboard opens conversations in them; install one before using it.\n')
 }
 
-// The build needs the Node major named in .nvmrc, or a newer one.
-const requiredNode = Number(readFileSync(join(projectDir, '.nvmrc'), 'utf8').trim().replace(/^v/, '').split('.')[0])
-const runningNode = Number(process.versions.node.split('.')[0])
-if (runningNode < requiredNode) {
-  console.error(`✗ Switchboard needs Node ${requiredNode} or newer; this is Node ${process.versions.node}.`)
-  console.error('  Install it, then re-run `npm run setup`:\n')
-  console.error('      nvm install            (with nvm, in this folder)')
-  console.error('      brew install node      (with Homebrew)\n')
-  console.error('  or download it from https://nodejs.org.')
+// The build needs exactly the Node major named in .nvmrc: a newer Node's npm can refuse the lockfile.
+const nvmrc = readFileSync(join(projectDir, '.nvmrc'), 'utf8').trim()
+const requiredNode = Number(nvmrc.replace(/^v/, '').split('.')[0])
+if (!Number.isInteger(requiredNode) || requiredNode <= 0) {
+  console.error(`✗ .nvmrc should name a Node major version, but it holds "${nvmrc}".`)
+  process.exit(1)
+}
+if (Number(process.versions.node.split('.')[0]) !== requiredNode) {
+  console.error(`✗ Switchboard needs Node ${requiredNode}; this is Node ${process.versions.node}.`)
+  console.error('  Install it, then re-run `npm run setup`. With nvm, in this folder:\n')
+  console.error('      nvm install\n')
+  console.error(`  With Homebrew, install it and put it first on PATH:\n`)
+  console.error(`      brew install node@${requiredNode}`)
+  console.error(`      export PATH="$(brew --prefix node@${requiredNode})/bin:$PATH"\n`)
+  console.error(`  Or download Node ${requiredNode} from https://nodejs.org.`)
   process.exit(1)
 }
 // Every command setup runs, npm's included, uses this node rather than whichever one PATH finds first.
