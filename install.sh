@@ -36,7 +36,8 @@ main() {
   if ! xcode-select -p >/dev/null 2>&1; then
     say '▸ Installing the Xcode Command Line Tools, which the build needs.'
     say '  Follow the dialog that opens; this continues once they are installed. Press Ctrl-C to stop.'
-    xcode-select --install >/dev/null 2>&1
+    xcode-select --install >/dev/null ||
+      fail 'Could not start installing the Command Line Tools (see above). Install them, then run this again.'
     until xcode-select -p >/dev/null 2>&1; do
       sleep 5
     done
@@ -45,9 +46,11 @@ main() {
   if [ ! -e "$dir" ]; then
     say "▸ Cloning Switchboard into $dir…"
     git clone -q "$repo" "$dir" || fail "Could not clone $repo."
-  elif [ -e "$dir/.git" ]; then
+  elif [ -e "$dir/.git" ] && grep -q '"name": "switchboard"' "$dir/package.json" 2>/dev/null; then
     say "▸ Updating the clone in $dir…"
-    git -C "$dir" pull -q --ff-only || fail "Could not update $dir. Resolve it there with git, then run this again."
+    # Like the app's own updates, a fast-forward that would overwrite an ignored file stops instead.
+    { git -C "$dir" fetch -q && git -C "$dir" merge -q --ff-only --no-overwrite-ignore '@{upstream}'; } ||
+      fail "Could not update $dir. Resolve it there with git, then run this again."
   else
     fail "$dir exists but is not a clone of Switchboard. Move it aside, or set SWITCHBOARD_DIR to another folder."
   fi
@@ -88,5 +91,4 @@ main() {
   npm run setup
 }
 
-# No command reads the piped script as its input.
-main "$@" </dev/null
+main "$@"

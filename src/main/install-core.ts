@@ -97,6 +97,18 @@ export function parseBuildInfo(text: string | null): BuildInfo | null {
   return info
 }
 
+/**
+ * The node path a build records. Homebrew runs a formula's node from a versioned Cellar folder, which
+ * the formula's next upgrade deletes, so that node is recorded by the formula's opt link instead, which
+ * follows upgrades. Only while the link still resolves to the running binary; any other path is kept.
+ */
+export function stableNodePath(execPath: string, realpath: (path: string) => string | null): string {
+  const m = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  if (!m) return execPath
+  const opt = `${m[1]}/opt/${m[2]}/bin/node`
+  return realpath(opt) === execPath ? opt : execPath
+}
+
 export function parseReady(text: string | null): Ready | null {
   const o = parseObject(text)
   if (!o) return null

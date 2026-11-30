@@ -20,13 +20,8 @@ let bin: string
 let home: string
 let state: string
 
-// Every stand-in records any input it is given: the installer's commands must never read the script.
 const stub = (name: string, body: string): void => {
-  const prelude = [
-    '#!/bin/sh',
-    'log() { printf \'%s\\n\' "$*" >> "$STUB_STATE/calls.log"; }',
-    `input=$(cat); [ -z "$input" ] || log "${name} read input: $input"`
-  ].join('\n')
+  const prelude = ['#!/bin/sh', 'log() { printf \'%s\\n\' "$*" >> "$STUB_STATE/calls.log"; }'].join('\n')
   writeFileSync(join(bin, name), `${prelude}\n${body}\n`)
   chmodSync(join(bin, name), 0o755)
 }
@@ -72,10 +67,19 @@ const addNvm = (nvmDir = join(home, '.nvm')): void => {
   )
 }
 
-/** An existing clone, as a previous run of the installer leaves it. */
-const makeClone = (dir: string): void => {
-  mkdirSync(join(dir, '.git'), { recursive: true })
+/**
+ * An existing clone, as a previous run of the installer leaves it, or a checkout of another project. A
+ * linked worktree's .git is a file naming the main clone's git directory.
+ */
+const makeClone = (dir: string, name = 'switchboard', worktree = false): void => {
+  if (worktree) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '.git'), 'gitdir: /Users/example/src/switchboard/.git/worktrees/main\n')
+  } else {
+    mkdirSync(join(dir, '.git'), { recursive: true })
+  }
   writeFileSync(join(dir, '.nvmrc'), '26\n')
+  writeFileSync(join(dir, 'package.json'), `{\n  "name": "${name}",\n  "version": "1.0.0"\n}\n`)
 }
 
 beforeEach(() => {
@@ -86,7 +90,14 @@ beforeEach(() => {
   for (const d of [bin, home, state]) mkdirSync(d)
   stub(
     'xcode-select',
-    'log "xcode-select $*"\ncase "$1" in -p) [ -e "$STUB_STATE/clt" ] || exit 2; echo /Library/Developer/CommandLineTools;; esac\nexit 0'
+    [
+      'log "xcode-select $*"',
+      'case "$1" in',
+      '  -p) [ -e "$STUB_STATE/clt" ] || exit 2; echo /Library/Developer/CommandLineTools;;',
+      '  --install) [ ! -e "$STUB_STATE/clt-request-fails" ] || { echo \'xcode-select: error: request failed\' >&2; exit 1; };;',
+      'esac',
+      'exit 0'
+    ].join('\n')
   )
   // The tools finish installing during the second wait, so a single wait isn't enough.
   stub(
@@ -100,13 +111,16 @@ beforeEach(() => {
       'for last; do :; done',
       'case "$1" in',
       '  clone) [ ! -e "$STUB_STATE/clone-fails" ] || exit 128; mkdir -p "$last/.git"; printf \'26\\n\' > "$last/.nvmrc";;',
-      '  -C) [ ! -e "$STUB_STATE/pull-fails" ] || exit 1;;',
+      '  -C) [ ! -e "$STUB_STATE/$3-fails" ] || exit 1;;',
       'esac'
     ].join('\n')
   )
   stub('node', '[ -e "$STUB_STATE/node-version" ] || exit 127\n[ "$1" = --version ] && printf \'v%s\\n\' "$(cat "$STUB_STATE/node-version")"\nexit 0')
   // Setup runs, and records, whichever node is first on PATH.
-  stub('npm', 'v=$(node --version)\nlog "npm $* in $PWD with node ${v#v} from $(command -v node)"')
+  stub(
+    'npm',
+    'v=$(node --version)\nlog "npm $* in $PWD with node ${v#v} from $(command -v node)"\n[ ! -e "$STUB_STATE/setup-fails" ] || exit 32'
+  )
   setCommandLineTools(true)
   setNode('26.1.0')
 })
@@ -154,10 +168,14 @@ describe('install.sh', () => {
     ])
   })
 
-  it('does not ask for the Command Line Tools when they are installed', () => {
-    expect(install().status).toBe(0)
-    expect(calls()).not.toContain('xcode-select --install')
-    expect(calls().some((c) => c.startsWith('sleep'))).toBe(false)
+  it('stops, showing why, when the Command Line Tools install cannot start', () => {
+    setCommandLineTools(false)
+    writeFileSync(join(state, 'clt-request-fails'), '')
+    const r = install()
+    expect(r.status).toBe(1)
+    expect(r.err).toContain('xcode-select: error: request failed')
+    expect(r.err).toContain('Could not start installing the Command Line Tools')
+    expect(calls().filter((c) => c !== 'xcode-select -p')).toEqual(['xcode-select --install'])
   })
 
   it('clones into ~/.switchboard by default, then runs setup there', () => {
@@ -186,33 +204,45 @@ describe('install.sh', () => {
     expect(ranSetup()).toBe(false)
   })
 
-  it('fast-forwards an existing clone rather than cloning again', () => {
-    makeClone(clone())
+  it('fast-forwards an existing clone, a linked worktree included, rather than cloning again', () => {
+    makeClone(clone(), 'switchboard', true)
     expect(install().status).toBe(0)
     expect(calls()).toEqual([
       'xcode-select -p',
-      `git -C ${clone()} pull -q --ff-only`,
+      `git -C ${clone()} fetch -q`,
+      `git -C ${clone()} merge -q --ff-only --no-overwrite-ignore @{upstream}`,
       setupIn(clone(), '26.1.0')
     ])
   })
 
-  it('stops when the existing clone cannot fast-forward', () => {
+  it.each(['fetch', 'merge'])('stops when the existing clone cannot update because the %s fails', (step) => {
     makeClone(clone())
-    writeFileSync(join(state, 'pull-fails'), '')
+    writeFileSync(join(state, `${step}-fails`), '')
     const r = install()
     expect(r.status).toBe(1)
-    expect(r.err).toContain(clone())
+    expect(r.err).toContain(`Could not update ${clone()}`)
+    expect(calls().some((c) => c.startsWith(`git -C ${clone()} ${step} `))).toBe(true)
     expect(ranSetup()).toBe(false)
+  })
+
+  it('leaves a checkout of another project alone and stops', () => {
+    makeClone(clone(), 'some-other-app')
+    const r = install()
+    expect(r.status).toBe(1)
+    expect(r.err).toContain(`${clone()} exists but is not a clone`)
+    expect(calls()).toEqual(['xcode-select -p'])
   })
 
   it('leaves a folder that is not a clone alone and stops', () => {
     mkdirSync(clone())
     writeFileSync(join(clone(), 'notes.txt'), 'mine\n')
+    // Switchboard's files without a clone of their own, such as a copy inside another repository.
+    writeFileSync(join(clone(), 'package.json'), '{\n  "name": "switchboard"\n}\n')
     const r = install()
     expect(r.status).toBe(1)
     expect(r.err).toContain(`${clone()} exists but is not a clone`)
     expect(calls()).toEqual(['xcode-select -p'])
-    expect(readdirSync(clone())).toEqual(['notes.txt'])
+    expect(readdirSync(clone()).sort()).toEqual(['notes.txt', 'package.json'])
   })
 
   it.each(['26.0.0', '26.9.2'])('uses an installed Node %s, the major .nvmrc names', (version) => {
@@ -273,6 +303,25 @@ describe('install.sh', () => {
     expect(ranSetup()).toBe(false)
   })
 
+  it('installs whichever major .nvmrc names with Homebrew', () => {
+    makeClone(clone())
+    writeFileSync(join(clone(), '.nvmrc'), '24\n')
+    setNode(null)
+    addBrew('24.3.0')
+    expect(install().status).toBe(0)
+    expect(calls().filter((c) => c.startsWith('brew ') || c.startsWith('npm '))).toEqual([
+      'brew install node@24',
+      'brew --prefix node@24',
+      setupIn(clone(), '24.3.0', join(keg('node@24'), 'bin', 'node'))
+    ])
+  })
+
+  it("fails with setup's own exit status when setup fails", () => {
+    writeFileSync(join(state, 'setup-fails'), '')
+    expect(install().status).toBe(32)
+    expect(ranSetup()).toBe(true)
+  })
+
   it('stops when the Node it installed is still not the pinned major', () => {
     setNode(null)
     addBrew('25.4.0')
@@ -314,13 +363,6 @@ describe('install.sh', () => {
       expect(calls(), `first ${n} lines`).toEqual([])
     }
     expect(install({}, lines.slice(0, last + 1).join('\n') + '\n').status).toBe(0)
-    expect(ranSetup()).toBe(true)
-  })
-
-  it('gives its commands no input, so none can read the piped script', () => {
-    const r = spawnSync('/bin/sh', [script], { input: 'echo not-for-commands\n', env: env(), cwd: root, encoding: 'utf8' })
-    expect(r.status).toBe(0)
-    expect(calls().filter((c) => c.includes('read input'))).toEqual([])
     expect(ranSetup()).toBe(true)
   })
 })

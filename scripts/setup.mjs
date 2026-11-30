@@ -190,5 +190,9 @@ if (installed) {
   console.log('  To reinstall it, quit Switchboard, then run `npm run setup` again.\n')
 }
 console.log('  Switchboard updates itself from here on. Re-run `npm run setup` any time to rebuild.')
-console.log(`  Keep this folder: ${projectDir}`)
-console.log('  The installed app updates from it, so moving or deleting it pauses updates.')
+// Only after this run installed or staged a build: after CURRENT, the app still updates from whichever
+// clone built it, which may be another one.
+if (installed || staged) {
+  console.log(`  Keep this folder: ${projectDir}`)
+  console.log('  The installed app updates from it, so moving or deleting it pauses updates.')
+}

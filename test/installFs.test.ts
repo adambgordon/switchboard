@@ -450,3 +450,29 @@ describe('the build lock holder', () => {
     expect(runSetup(process.pid)).toBe(1)
   })
 })
+
+describe("setup's Node check", () => {
+  // The real script in a folder that isn't a clone, so a run that gets past the check stops soon after.
+  const runSetup = (nvmrc: string) => {
+    const project = join(root, 'project')
+    mkdirSync(join(project, 'scripts'), { recursive: true })
+    cpSync(fileURLToPath(new URL('../scripts/setup.mjs', import.meta.url)), join(project, 'scripts', 'setup.mjs'))
+    writeFileSync(join(project, '.nvmrc'), nvmrc)
+    return spawnSync(process.execPath, [join(project, 'scripts', 'setup.mjs')], { encoding: 'utf8' })
+  }
+  const major = Number(process.versions.node.split('.')[0])
+
+  it.each([
+    ['newer', major - 1],
+    ['older', major + 1]
+  ])('stops when this Node is %s than the major .nvmrc names', (_how, pinned) => {
+    const r = runSetup(`${pinned}\n`)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(`Switchboard needs Node ${pinned}; this is Node ${process.versions.node}.`)
+  })
+
+  it('accepts any release of the pinned major, and goes on to the next check', () => {
+    // The next check to stop it is the Command Line Tools, or, with them installed, the missing clone.
+    expect(runSetup(`v${major}.0.0\n`).stderr).toMatch(/Command Line Tools are required|must run in a git clone/)
+  })
+})

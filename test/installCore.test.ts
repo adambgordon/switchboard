@@ -17,6 +17,7 @@ import {
   relaunchArgs,
   slotExe,
   slotsSafeToDelete,
+  stableNodePath,
   type BuildInfo,
   type Ready,
   type UpdateState
@@ -347,6 +348,39 @@ describe('parsing', () => {
     // A value that isn't a path is dropped rather than failing the whole file.
     expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: 26 }))).toEqual(info(C))
     expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: '' }))).toEqual(info(C))
+  })
+})
+
+describe('stableNodePath', () => {
+  // Opt links as Homebrew lays them out, under a prefix that isn't the default one.
+  const links: Record<string, string> = {
+    '/Users/example/brew home/opt/node@26/bin/node': '/Users/example/brew home/Cellar/node@26/26.1.0_1/bin/node',
+    '/Users/example/brew home/opt/node/bin/node': '/Users/example/brew home/Cellar/node/27.0.0/bin/node'
+  }
+  const realpath = (p: string): string | null => links[p] ?? null
+
+  it("records a Homebrew node by its formula's opt link, which follows upgrades", () => {
+    expect(stableNodePath('/Users/example/brew home/Cellar/node@26/26.1.0_1/bin/node', realpath)).toBe(
+      '/Users/example/brew home/opt/node@26/bin/node'
+    )
+    expect(stableNodePath('/Users/example/brew home/Cellar/node/27.0.0/bin/node', realpath)).toBe(
+      '/Users/example/brew home/opt/node/bin/node'
+    )
+  })
+
+  it('keeps the Cellar path when the opt link names another version or is missing', () => {
+    // The link already moved to Node 27, so it isn't the node that ran this build.
+    expect(stableNodePath('/Users/example/brew home/Cellar/node/26.4.0/bin/node', realpath)).toBe(
+      '/Users/example/brew home/Cellar/node/26.4.0/bin/node'
+    )
+    expect(stableNodePath('/Users/example/brew home/Cellar/node@25/25.0.0/bin/node', realpath)).toBe(
+      '/Users/example/brew home/Cellar/node@25/25.0.0/bin/node'
+    )
+  })
+
+  it('keeps any other node as it is', () => {
+    const nvm = '/Users/example/.nvm/versions/node/v26.1.0/bin/node'
+    expect(stableNodePath(nvm, () => nvm)).toBe(nvm)
   })
 })
 

@@ -18,11 +18,11 @@ Run this in Terminal:
 curl -fsSL https://raw.githubusercontent.com/adambgordon/switchboard/main/install.sh | sh
 ```
 
-*Installs the Xcode Command Line Tools if they're missing, clones Switchboard into `~/.switchboard` (set `SWITCHBOARD_DIR` to use another folder), installs Node 26 with nvm or Homebrew if needed, then builds, installs and opens the app.*
+*Installs the Xcode Command Line Tools if they're missing, clones Switchboard into `~/.switchboard` (to use another folder, set `SWITCHBOARD_DIR` just before `sh`: `… | SWITCHBOARD_DIR=~/src/switchboard sh`), installs Node 26 with nvm or Homebrew if needed, then builds, installs and opens the app.*
 
 And you're done. Keep that folder: the installed app updates from it.
 
-If you already have a clone, run `npm run setup` there instead. The one-liner would make a second clone, and the app would update from that one.
+If you cloned Switchboard yourself, run `npm run setup` in that clone instead: the one-liner would make a second one.
 
 **Or ask Claude or Codex.** Clone the repo and navigate to the root directory:
 
@@ -81,7 +81,7 @@ git pull
 npm run setup
 ```
 
-This works while the app is running: the new build waits beside it and applies when you quit. If the app isn't running, setup installs it straight away. Running the one-liner again does the same.
+This works while the app is running: the new build waits beside it and applies when you quit. If the app isn't running, setup installs it straight away. If you set up with the one-liner, running it again does the same. Give it the same `SWITCHBOARD_DIR` if you set one, or it makes a second clone in `~/.switchboard`.
 
 ## Requirements
 
