@@ -236,7 +236,7 @@ describe('backgroundBuildScript', () => {
   // Through the same wrapper production uses. The stand-in login shell takes `-lc <command>`, reads no
   // profile (so the test's PATH reaches git unchanged), and like fish refuses POSIX-only syntax, so a
   // script handed to the login shell itself fails here as it would there.
-  const run = (path = env.PATH, stage = false): { status: number | null; out: string } => {
+  const run = (path = env.PATH, stage = false, extra: NodeJS.ProcessEnv = {}): { status: number | null; out: string } => {
     const shell = join(root, 'login-shell')
     writeFileSync(
       shell,
@@ -247,7 +247,7 @@ describe('backgroundBuildScript', () => {
     const [cmd, ...args] = viaLoginShell(shell, script).args
     const r = spawnSync(cmd, args, {
       cwd: clone,
-      env: { ...env, ...viaLoginShell(shell, script).env, PATH: path },
+      env: { ...env, ...viaLoginShell(shell, script).env, ...extra, PATH: path },
       encoding: 'utf8'
     })
     return { status: r.status, out: r.stdout + r.stderr }
@@ -292,6 +292,36 @@ describe('backgroundBuildScript', () => {
   it('runs setup to install directly when not staging', () => {
     expect(run().status).toBe(0)
     expect(setupArgs()).toEqual([])
+  })
+
+  // A stand-in for the node that built the app, in a folder whose name has a space. It records the PATH
+  // it was started with, then runs setup with the real node. It isn't named `node`, so running it
+  // can't be mistaken for running whatever `node` PATH finds once its folder leads PATH.
+  const recordedNode = (): string => {
+    const bin = join(root, 'Node Home', 'bin')
+    mkdirSync(bin, { recursive: true })
+    const node = join(bin, 'recorded-node')
+    writeFileSync(node, `#!/bin/sh\nprintf '%s' "$PATH" > recorded-node-path.txt\nexec "${process.execPath}" "$@"\n`)
+    chmodSync(node, 0o755)
+    return node
+  }
+  const recordedNodePath = (): string | null => {
+    const file = join(clone, 'recorded-node-path.txt')
+    return existsSync(file) ? readFileSync(file, 'utf8') : null
+  }
+
+  it('runs setup with the recorded node, whose folder leads PATH', () => {
+    const node = recordedNode()
+    expect(run(env.PATH, true, { SWITCHBOARD_NODE: node }).status).toBe(0)
+    expect(setupArgs()).toEqual(['--stage'])
+    expect(recordedNodePath()?.split(':')[0]).toBe(dirname(node))
+  })
+
+  it('runs setup with the login shell\'s node when no node is recorded', () => {
+    recordedNode()
+    expect(run(env.PATH, false, { SWITCHBOARD_NODE: undefined }).status).toBe(0)
+    expect(setupArgs()).toEqual([])
+    expect(recordedNodePath()).toBeNull()
   })
 
   it('exits 20 without running setup when the fetch fails', () => {

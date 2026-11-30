@@ -59,7 +59,9 @@ function buildSha(): string {
 /**
  * Write build-info.json, the build's identity on disk. electron-builder copies it to
  * Contents/Resources/, where the installer and a launching copy read the commit, version and clone of a
- * bundle they aren't running (src/main/install-core.ts).
+ * bundle they aren't running (src/main/install-core.ts). It also records the node running this build,
+ * which the app's background builds run setup with: a login shell that isn't interactive may not set
+ * up the version manager that put this node on PATH.
  */
 function buildInfoFile(): Plugin {
   return {
@@ -75,7 +77,8 @@ function buildInfoFile(): Plugin {
         version: pkg.version,
         appId: pkg.build.appId,
         productName: pkg.build.productName,
-        cloneRoot: root
+        cloneRoot: root,
+        nodePath: process.execPath
       }
       this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify(info, null, 2) + '\n' })
     }

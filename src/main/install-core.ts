@@ -22,6 +22,8 @@ export interface BuildInfo {
   appId: string
   productName: string
   cloneRoot: string
+  /** The node that ran the build, which the app's updates run setup with. Absent from older builds. */
+  nodePath?: string
 }
 
 export interface Ready {
@@ -87,10 +89,12 @@ const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 
 export function parseBuildInfo(text: string | null): BuildInfo | null {
   const o = parseObject(text)
   if (!o || o.schema !== 1) return null
-  const { sha, version, appId, productName, cloneRoot } = o
+  const { sha, version, appId, productName, cloneRoot, nodePath } = o
   if (!isText(sha) || !SHA.test(sha)) return null
   if (!isText(version) || !isText(appId) || !isText(productName) || !isText(cloneRoot)) return null
-  return { schema: 1, sha, version, appId, productName, cloneRoot }
+  const info: BuildInfo = { schema: 1, sha, version, appId, productName, cloneRoot }
+  if (isText(nodePath)) info.nodePath = nodePath
+  return info
 }
 
 export function parseReady(text: string | null): Ready | null {

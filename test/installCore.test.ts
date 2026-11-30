@@ -339,6 +339,15 @@ describe('parsing', () => {
       dockDone: true
     })
   })
+
+  it('parseBuildInfo keeps a recorded node path and parses a build without one', () => {
+    const node = '/Users/example/Node Versions/26.1.0/bin/node'
+    expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: node }))).toEqual({ ...info(C), nodePath: node })
+    expect(parseBuildInfo(JSON.stringify(info(C)))).not.toHaveProperty('nodePath')
+    // A value that isn't a path is dropped rather than failing the whole file.
+    expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: 26 }))).toEqual(info(C))
+    expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: '' }))).toEqual(info(C))
+  })
 })
 
 describe('paths and arguments', () => {
