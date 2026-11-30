@@ -12,14 +12,26 @@ A **switchboard** for your AI coding-agent conversations — **Claude Code and C
 
 ## Set up
 
-Clone the repo and navigate to the root directory:
+Run this in Terminal:
 
 ```bash
-git clone git@github.com:adambgordon/switchboard.git
+curl -fsSL https://raw.githubusercontent.com/adambgordon/switchboard/main/install.sh | sh
+```
+
+*Installs the Xcode Command Line Tools if they're missing, clones Switchboard into `~/.switchboard` (set `SWITCHBOARD_DIR` to use another folder), installs Node 26 with nvm or Homebrew if needed, then builds, installs and opens the app.*
+
+And you're done. Keep that folder: the installed app updates from it.
+
+If you already have a clone, run `npm run setup` there instead. The one-liner would make a second clone, and the app would update from that one.
+
+**Or ask Claude or Codex.** Clone the repo and navigate to the root directory:
+
+```bash
+git clone https://github.com/adambgordon/switchboard.git
 cd switchboard
 ```
 
-**Ask Claude to finish setting up for you**. Ask Claude:
+Then ask:
 
 ```
 Set up Switchboard
@@ -27,21 +39,19 @@ Set up Switchboard
 
 *Installs any missing prerequisites, builds and installs the app, and opens it for you.*
 
-And you're done.
-
-**Or, manually:**
+**Or, manually**, in the clone:
 
 ```bash
 npm run setup
 ```
 
-Then run the `open` command setup prints: it names `/Applications/Switchboard.app`, or `~/Applications/Switchboard.app` when `/Applications` isn't writable.
+Run in a terminal, it opens the app when it finishes. Otherwise, run the `open` command it prints: it names `/Applications/Switchboard.app`, or `~/Applications/Switchboard.app` when `/Applications` isn't writable.
 
-*`npm run setup` installs dependencies, rebuilds the native terminal module (`node-pty`) against Electron's ABI, packages the app, then installs it to `/Applications/Switchboard.app` — or to `~/Applications/Switchboard.app` if you can't write to `/Applications` (it prints which).*
+*`npm run setup` checks your Node version, installs dependencies, rebuilds the native terminal module (`node-pty`) against Electron's ABI, packages the app, then installs it to `/Applications/Switchboard.app` — or to `~/Applications/Switchboard.app` if you can't write to `/Applications` (it prints which).*
 
 ## Use it like a normal Mac app
 
-Switchboard is a plain `.app` in your Applications folder — no separate installer.
+Switchboard is a plain `.app` in your Applications folder — no disk image or installer package.
 
 - **Add to your dock** — drag or pin it to your dock like any other application. A Dock pin to a build in the clone's `dist/` folder is moved to the installed app automatically.
 - **Quit** — `⌘Q` (automatically ends all live sessions then quits the application)
@@ -56,7 +66,7 @@ Updates pause while the folder you built from (the clone) has uncommitted change
 
 A copy set up before Switchboard installed itself to Applications needs one manual update: if Preferences shows **Download update**, click it, then **Relaunch**. Later updates are automatic.
 
-**Or ask Claude:**
+**Or ask Claude or Codex:**
 
 ```
 Update Switchboard
@@ -64,20 +74,20 @@ Update Switchboard
 
 *Pulls the latest and rebuilds.*
 
-**Or, manually:**
+**Or, manually**, in the clone (`~/.switchboard` if you used the one-liner):
 
 ```bash
 git pull
 npm run setup
 ```
 
-This works while the app is running: the new build waits beside it and applies when you quit. If the app isn't running, setup installs it straight away.
+This works while the app is running: the new build waits beside it and applies when you quit. If the app isn't running, setup installs it straight away. Running the one-liner again does the same.
 
 ## Requirements
 
 - **macOS** on **Apple Silicon** — built and validated there; Intel is untested.
 - **At least one supported agent** on your `PATH` — **[Claude Code](https://claude.com/claude-code)** and/or **Codex** (OpenAI's `codex` CLI). Switchboard reads the sessions each agent writes and drives its CLI; it browses whatever's already on disk and launches whichever agents are installed. Both is the happy path, but either alone works.
-- **Node.js 26** — see [`.nvmrc`](.nvmrc) (`nvm use` picks it up).
+- **Node.js 26** — the major in [`.nvmrc`](.nvmrc) (`nvm use` picks it up). Setup checks it, and a newer major isn't supported yet. The one-liner installs it if needed.
 - **Xcode Command Line Tools** — the embedded terminal (`node-pty`) compiles native code. Install with `xcode-select --install`.
 
 
