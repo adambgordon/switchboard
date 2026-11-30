@@ -434,11 +434,13 @@ describe('the build lock holder', () => {
   })
 
   // The real script, copied into a folder that isn't a clone: past the lock check it stops with exit 1.
+  // Its .nvmrc comes along, because setup checks the Node version before the lock.
   const hasTools = spawnSync('xcode-select', ['-p']).status === 0
   const runSetup = (lockPid: number): number | null => {
     const project = join(root, 'project')
     mkdirSync(join(project, 'scripts'), { recursive: true })
     cpSync(fileURLToPath(new URL('../scripts/setup.mjs', import.meta.url)), join(project, 'scripts', 'setup.mjs'))
+    cpSync(fileURLToPath(new URL('../.nvmrc', import.meta.url)), join(project, '.nvmrc'))
     writeFileSync(join(project, '.switchboard-build.json'), JSON.stringify({ pid: lockPid, sha: C }))
     return spawnSync(process.execPath, [join(project, 'scripts', 'setup.mjs')], { stdio: 'ignore' }).status
   }
