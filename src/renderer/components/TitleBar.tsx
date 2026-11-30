@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, Gear, HalfSun, PanelLeft, SplitVertical } from './icons'
 import type { ResolvedTheme } from '../lib/theme'
 import AttentionBell, { type AttentionEntry } from './AttentionBell'
+import type { UpdateAttention } from '../lib/updateAttention'
 
 interface Props {
   paneCollapsed: boolean
@@ -16,9 +17,8 @@ interface Props {
   resolvedTheme: ResolvedTheme
   /** Flip light ↔ dark as an explicit choice — the title-bar quick toggle. */
   onToggleTheme: () => void
-  /** The app isn't up to date (update available, or downloaded-but-not-relaunched) — show a neutral
-   *  ink dot on the gear. */
-  updatesNeedAttention?: boolean
+  /** An update is ready to apply, or needs the user to act — show a neutral ink dot on the gear. */
+  updatesAttention?: UpdateAttention
   /** Whether the main area is currently split into two panes. Undefined hides the control entirely
    *  (the tabs-and-split preference is off). */
   split?: boolean
@@ -42,7 +42,7 @@ export default function TitleBar({
   onOpenSettings,
   resolvedTheme,
   onToggleTheme,
-  updatesNeedAttention,
+  updatesAttention,
   split,
   splitDisabled,
   onToggleSplit,
@@ -51,6 +51,8 @@ export default function TitleBar({
   onMarkRead,
   onMarkAllRead
 }: Props) {
+  const updateNote =
+    updatesAttention === 'ready' ? 'update ready' : updatesAttention === 'action' ? 'update needs attention' : null
   return (
     <header className="sb-titlebar" data-tip-group="">
       {/* The 1.35 stroke is measured, not a round number. The GPU antialiases an arrowhead's 45° strokes
@@ -113,11 +115,11 @@ export default function TitleBar({
       <button
         className="sb-panel-toggle"
         onClick={onOpenSettings}
-        data-tip={updatesNeedAttention ? 'Preferences (⌘,) — update available' : 'Preferences (⌘,)'}
-        aria-label={updatesNeedAttention ? 'Preferences — update available' : 'Preferences'}
+        data-tip={`Preferences (⌘,)${updateNote ? ` — ${updateNote}` : ''}`}
+        aria-label={`Preferences${updateNote ? ` — ${updateNote}` : ''}`}
       >
         <Gear size={16} />
-        {updatesNeedAttention && <span className="sb-attn-dot sb-attn-dot-gear" aria-hidden="true" />}
+        {updateNote && <span className="sb-attn-dot sb-attn-dot-gear" aria-hidden="true" />}
       </button>
     </header>
   )

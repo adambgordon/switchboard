@@ -6,3 +6,4 @@ dist/
 .vite/
 *.tsbuildinfo
 build/icon.iconset/
+.switchboard-build.json

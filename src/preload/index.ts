@@ -96,10 +96,10 @@ const api: SwitchboardApi = {
   getUpdateCheckState: () => ipcRenderer.invoke(IPC.updatesCheckStateGet),
   onUpdateCheckState: (cb) => subscribe(IPC.updatesCheckStateChanged, cb as never),
   runUpdate: () => ipcRenderer.invoke(IPC.updatesRun),
-  onUpdateProgress: (cb) => subscribe(IPC.updatesProgress, cb as never),
   getUpdateRunState: () => ipcRenderer.invoke(IPC.updatesRunStateGet),
   onUpdateRunState: (cb) => subscribe(IPC.updatesRunStateChanged, cb as never),
-  relaunchForUpdate: () => ipcRenderer.send(IPC.updatesRelaunch)
+  relaunchForUpdate: () => ipcRenderer.send(IPC.updatesRelaunch),
+  appMounted: () => ipcRenderer.send(IPC.appMounted)
 }
 
 contextBridge.exposeInMainWorld('api', api)

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeImage, nativeTheme, screen } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeImage, nativeTheme, screen } from 'electron'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
@@ -13,8 +13,11 @@ import {
   flushTabWorkspace,
   flushMetaStore,
   sessionWorkerServes,
-  navigationWindowFocused
+  navigationWindowFocused,
+  killUpdateBuild
 } from './ipc'
+import { applyStagedAtQuit, confirmHealthy, earlyLaunch } from './selfInstall'
+import { scheduleDockFix } from './dockFix'
 import { installAppMenu } from './menu'
 import { loadWindowState, saveWindowState, resolvePlacement } from './windowState'
 import { trafficLightPositionFor } from './trafficLights'
@@ -110,6 +113,17 @@ function createWindow(init?: WindowInit): BrowserWindow {
 
   if (isFirst) {
     firstWindow = win
+    // The renderer reporting it rendered proves the build works; a finished load does not, because
+    // Chromium finishes loading its error page after a failed load, and a script error leaves a blank page.
+    const onMounted = (e: Electron.IpcMainEvent): void => {
+      if (e.sender !== win.webContents) return
+      ipcMain.removeListener(IPC.appMounted, onMounted)
+      markFirstWindowMounted()
+      confirmHealthy()
+      scheduleDockFix()
+    }
+    ipcMain.on(IPC.appMounted, onMounted)
+    win.on('closed', () => ipcMain.removeListener(IPC.appMounted, onMounted))
     // Re-apply a saved maximized / fullscreen state on top of the restored windowed
     // bounds. macOS "zoom" (Shift+Option+green) reads as maximized, so this is what
     // makes a filled-screen window come back filled. Only the first window: a detached one is
@@ -185,8 +199,10 @@ function createWindow(init?: WindowInit): BrowserWindow {
 }
 
 app.setName('Switchboard')
+const handedOff = earlyLaunch() === 'exiting'
 
 app.whenReady().then(() => {
+  if (handedOff) return
   registerIpc()
   // Replace Electron's default menu with our own: it drops the destructive Reload / Force Reload
   // (a renderer reload blanks every live terminal — see menu.ts) and binds ⌘R to a "Refresh"
@@ -225,18 +241,31 @@ app.whenReady().then(() => {
   if (process.env.SWITCHBOARD_SMOKE) runSmoke()
 })
 
+let markFirstWindowMounted: () => void = () => {}
+const firstWindowMounted = new Promise<void>((resolve) => (markFirstWindowMounted = resolve))
+const SMOKE_MOUNT_TIMEOUT_MS = 10_000
+const SMOKE_SETTLE_MS = 1500
+
 /**
  * Boot self-test (only when SWITCHBOARD_SMOKE=1): confirms node-pty loads and spawns under
  * Electron's ABI, the session-parsing worker loads and answers (its bundle is resolved at runtime,
- * so a packaging mistake shows up only here), and the window resolved, then exits.
+ * so a packaging mistake shows up only here), and the first window's app mounted and reported it,
+ * which is what confirms an updated build healthy. Then exits.
  */
 function runSmoke(): void {
   const finish = async (ptyOk: boolean, detail: string): Promise<void> => {
-    const win = firstWindow && !firstWindow.isDestroyed() ? firstWindow.webContents.getURL() : ''
     const worker = await sessionWorkerServes().catch(() => false)
-    const ok = ptyOk && worker
+    let timer: NodeJS.Timeout | undefined
+    const mounted = await Promise.race([
+      firstWindowMounted.then(() => true),
+      new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), SMOKE_MOUNT_TIMEOUT_MS)))
+    ])
+    clearTimeout(timer)
+    // Exiting while the renderer is still starting up can leave the process unable to quit.
+    await new Promise((resolve) => setTimeout(resolve, SMOKE_SETTLE_MS))
+    const ok = ptyOk && worker && mounted
     console.log(
-      `SMOKE ${ok ? 'PASS' : 'FAIL'} | pty:${ptyOk} | worker:${worker} | window:${win ? 'loaded' : 'none'} | ${detail}`
+      `SMOKE ${ok ? 'PASS' : 'FAIL'} | pty:${ptyOk} | worker:${worker} | window:${mounted ? 'mounted' : 'none'} | ${detail}`
     )
     // app.exit() intentionally skips before-quit, so release IPC-owned watchers explicitly.
     disposeIpc()
@@ -272,3 +301,6 @@ app.on('before-quit', () => {
   flushMetaStore()
   disposeIpc()
 })
+
+// Runs after before-quit, which has already signaled every terminal of both agents to end.
+app.on('will-quit', () => applyStagedAtQuit(killUpdateBuild))

@@ -25,7 +25,7 @@ cd switchboard
 Set up Switchboard
 ```
 
-*Installs any missing prerequisites, builds the app, and opens it for you.*
+*Installs any missing prerequisites, builds and installs the app, and opens it for you.*
 
 And you're done.
 
@@ -33,24 +33,28 @@ And you're done.
 
 ```bash
 npm run setup
-open dist/mac-arm64/Switchboard.app
 ```
 
-*`npm run setup` installs dependencies, rebuilds the native terminal module (`node-pty`) against Electron's ABI, and packages the app into `dist/mac-arm64/Switchboard.app`.*
+Then run the `open` command setup prints: it names `/Applications/Switchboard.app`, or `~/Applications/Switchboard.app` when `/Applications` isn't writable.
+
+*`npm run setup` installs dependencies, rebuilds the native terminal module (`node-pty`) against Electron's ABI, packages the app, then installs it to `/Applications/Switchboard.app` — or to `~/Applications/Switchboard.app` if you can't write to `/Applications` (it prints which).*
 
 ## Use it like a normal Mac app
 
-Switchboard is a plain `.app` — no separate installer.
+Switchboard is a plain `.app` in your Applications folder — no separate installer.
 
-- **Add to your dock** — drag or pin it to your dock like any other application
+- **Add to your dock** — drag or pin it to your dock like any other application. A Dock pin to a build in the clone's `dist/` folder is moved to the installed app automatically.
 - **Quit** — `⌘Q` (automatically ends all live sessions then quits the application)
-- Optional — drag `Switchboard.app` into /Applications (or just keep running it from dist/)
 
 Because you built it locally, macOS doesn't quarantine it — it opens without the "unidentified developer" warning a downloaded app would trigger.
 
 ## Updates
 
-**In the app** — Switchboard checks at startup and every 30 minutes while running, including in the background. An overdue check runs after waking from sleep. To check immediately, open Preferences (`⌘,`) → **Application** → **Updates**. If you're behind, **Download update** pulls the latest and rebuilds in place (a few minutes), then **Relaunch** loads the new build. A dot on the gear (and the **Application** row) marks when an update is waiting. *(Needs the app running from its built `dist/` folder; if you moved it elsewhere, it shows you the manual command below instead.)*
+**In the app** — Switchboard updates itself. It checks at startup and every 30 minutes while running; an overdue check runs after waking from sleep. To check immediately, open Preferences → **Application** → **Updates**. When `main` has moved on, it downloads and builds the new version in the background at low priority (a few minutes), and the new version applies the next time you quit. A dot on the gear (and on the **Application** row) means an update is ready or needs your attention; while it shows, the gear opens Preferences → **Application** → **Updates**, where **Relaunch now** applies a ready update straight away. If a new version fails to start, Switchboard goes back to the previous one.
+
+Updates pause while the folder you built from (the clone) has uncommitted changes or isn't on `main`, and resume once it's clean and back on `main`. If you move the clone, the app can't find it: Preferences shows the command to run in its new location.
+
+A copy set up before Switchboard installed itself to Applications needs one manual update: if Preferences shows **Download update**, click it, then **Relaunch**. Later updates are automatic.
 
 **Or ask Claude:**
 
@@ -58,7 +62,7 @@ Because you built it locally, macOS doesn't quarantine it — it opens without t
 Update Switchboard
 ```
 
-*Pulls the latest, rebuilds, and reopens the app.*
+*Pulls the latest and rebuilds.*
 
 **Or, manually:**
 
@@ -67,7 +71,7 @@ git pull
 npm run setup
 ```
 
-Then quit (⌘Q) (if already running) and reopen the app.
+This works while the app is running: the new build waits beside it and applies when you quit. If the app isn't running, setup installs it straight away.
 
 ## Requirements
 
@@ -161,24 +165,29 @@ The tab rendering check mounts the real tab component with sample conversations,
 
 `npm run screenshots:readme` launches a made-up instance for the README screenshots: a temporary home with sample conversations, stand-in agents that start nothing, and sample project folders under `/Users/Shared/demo` that it removes when you quit it.
 
-> `npm run package` (which `npm run setup` wraps) rebuilds the `.app` from scratch. `npm run build` alone refreshes `out/` for `npm run dev` but does **not** update the packaged app.
+> `npm run package` (which `npm run setup` wraps) rebuilds `dist/mac-arm64/Switchboard.app` from scratch but does **not** install it; only `npm run setup` installs (or stages) the app. `npm run build` alone refreshes `out/` for `npm run dev` and touches neither.
 
 ## Architecture
 
 ```
 build/                     app icon — icon.svg (source) → icon.png + icon.icns
-scripts/                   rebuild-native.mjs (node-pty ABI) · setup.mjs (one-shot build) · tab-/rail-/copy-rendering (native UI checks) · readme-screenshots
+scripts/                   rebuild-native.mjs (node-pty ABI) · setup.mjs (one-shot build + install) · tab-/rail-/copy-rendering (native UI checks) · readme-screenshots
 src/
   shared/                  types.ts (IPC contract + data types) · messageCount.ts (canonical visible-message count)
   main/                    Electron main process (Node)
+    launchHealth.ts        the main entry: counts the launch (for rollback), then loads index.ts
     index.ts               window, security (CSP lives in index.html), lifecycle, dev dock icon, boot self-test (SWITCHBOARD_SMOKE)
     ipc.ts                 IPC handlers; owns the file watcher + PtyManager
     navigation.ts          app-wide visit routing + guarded playback (navigationHistory.ts = pure history transitions)
     menu.ts                custom app menu — ⌘R→Refresh (no reload roles), File/View/Window
     windowState.ts         persists window bounds/position across launches
     trafficLights.ts       re-aligns the native traffic lights to the page zoom (renderer pings on resize)
-    updater.ts             self-update: git ls-remote check + git-pull/rebuild + relaunch (updater-core.ts = pure helpers)
+    updater.ts             self-update: git ls-remote check, clone gate, background build (updater-core.ts = pure helpers)
     updateChecks.ts        shared update-check cache, coalescing, and 30-minute background schedule
+    updateRunner.ts        background update lifecycle: build on a newer main, phases, retry
+    install-core.ts        install / stage / swap / handoff / launch-health rules (pure) · install-fs.ts (their filesystem half)
+    installer.ts           the installer setup.mjs runs under node · selfInstall.ts (handoff, rollback, swap at quit, relaunch)
+    dock-core.ts           one-time Dock fix rules (pure) · dockFix.ts (moves a dist/ Dock tile to the installed app)
     sessions/              parser · indexer · watcher · rename · codexParser · codexThreadsDb · codexSessionIndex · codexRename  (read ~/.claude/projects + ~/.codex/sessions)
                            · projectRoot (which project folder each working directory belongs to)
                            · metaStore (the sidebar-metadata cache kept across launches) · sessionWorker + sessionWorkerClient + jobQueue (parsing off the main thread)

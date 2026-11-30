@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import { execSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
@@ -55,13 +56,45 @@ function buildSha(): string {
   }
 }
 
+/**
+ * Write build-info.json, the build's identity on disk. electron-builder copies it to
+ * Contents/Resources/, where the installer and a launching copy read the commit, version and clone of a
+ * bundle they aren't running (src/main/install-core.ts).
+ */
+function buildInfoFile(): Plugin {
+  return {
+    name: 'build-info',
+    generateBundle() {
+      const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+        version: string
+        build: { appId: string; productName: string }
+      }
+      const info = {
+        schema: 1,
+        sha: buildSha(),
+        version: pkg.version,
+        appId: pkg.build.appId,
+        productName: pkg.build.productName,
+        cloneRoot: root
+      }
+      this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify(info, null, 2) + '\n' })
+    }
+  }
+}
+
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin(), sessionParserFingerprint()],
+    plugins: [externalizeDepsPlugin(), sessionParserFingerprint(), buildInfoFile()],
     define: { __GIT_SHA__: JSON.stringify(buildSha()) },
     build: {
       rollupOptions: {
-        input: { index: resolve(root, 'src/main/index.ts') }
+        // index.js is the launch-health entry, which loads app.js. Both sit in out/main/, where the app
+        // resolves its preload, renderer and parser fingerprint relative to itself.
+        input: {
+          index: resolve(root, 'src/main/launchHealth.ts'),
+          app: resolve(root, 'src/main/index.ts'),
+          installer: resolve(root, 'src/main/installer.ts')
+        }
       }
     }
   },

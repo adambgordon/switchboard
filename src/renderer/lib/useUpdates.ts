@@ -1,28 +1,31 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { UpdateCheck, UpdateCheckState, UpdateInfo, UpdateRunPhase } from '@shared/types'
-import { appendUpdateLog } from '@shared/updateLog'
+import type { UpdateCheck, UpdateCheckState, UpdateInfo, UpdateRunPhase, UpdateRunReason } from '@shared/types'
 import { startSnapshotSync } from './snapshotSync'
+import { updateAttention, type UpdateAttention } from './updateAttention'
 
 export type UpdatePhase = UpdateRunPhase
 
 export interface Updates {
-  /** Build identity (version + sha + whether this copy can self-update). One-shot, fetched on mount. */
+  /** Build identity (version + sha + where its source clone is). One-shot, fetched on mount. */
   info: UpdateInfo | null
   /** The latest check result; null until the first check resolves. Kept across re-checks (see runCheck). */
   check: UpdateCheck | null
   /** True while a check is in flight — drives the "Checking…" affordance without blanking `check`. */
   checking: boolean
-  /** The update run's lifecycle. */
+  /** The background update's lifecycle, owned by main. */
   phase: UpdatePhase
-  /** Streamed output of an in-flight / finished update run. */
+  reason: UpdateRunReason | undefined
+  /** Tail of a failed build's log. */
   log: string
-  /** This copy can rebuild itself (its source repo is findable). */
+  /** This copy can rebuild itself (its source clone is findable). */
   canSelfUpdate: boolean
-  /** The app is not currently up to date: an update is available, or one was downloaded but not yet
-   *  relaunched. Drives the attention dot on the gear + the Application nav row. */
+  attention: UpdateAttention
+  /** Drives the attention dot on the gear + the Application nav row. */
   needsAttention: boolean
   runCheck: () => Promise<void>
+  /** Try again: start the background build now. */
   runUpdate: () => Promise<void>
+  /** Relaunch now: quit, apply the staged update, reopen. */
   relaunch: () => void
 }
 
@@ -36,8 +39,10 @@ export function useUpdates(): Updates {
   const [{ check, checking }, setCheckState] = useState<UpdateCheckState>({
     check: null, checking: !fakeUpdating
   })
-  const [phase, setPhase] = useState<UpdatePhase>(fakeUpdating ? 'updating' : 'idle')
-  const [log, setLog] = useState(fakeUpdating ? '» Previewing update progress…\n' : '')
+  const [run, setRun] = useState<{ phase: UpdatePhase; reason?: UpdateRunReason; log: string }>({
+    phase: 'idle',
+    log: ''
+  })
 
   const runCheck = useCallback(async (): Promise<void> => {
     await window.api.checkForUpdates(true)
@@ -52,38 +57,29 @@ export function useUpdates(): Updates {
     return startSnapshotSync(window.api.onUpdateCheckState, window.api.getUpdateCheckState, setCheckState)
   }, [fakeUpdating])
 
-  useEffect(() => {
-    if (fakeUpdating) return
-    const offState = window.api.onUpdateRunState((state) => {
-      setPhase(state.phase)
-      setLog(state.log)
-    })
-    const offProgress = window.api.onUpdateProgress((line) => {
-      setLog((current) => appendUpdateLog(current, line))
-    })
-    void window.api.getUpdateRunState().then((state) => {
-      setPhase(state.phase)
-      setLog(state.log)
-    })
-    return () => {
-      offState()
-      offProgress()
-    }
-  }, [fakeUpdating])
+  useEffect(() => startSnapshotSync(window.api.onUpdateRunState, window.api.getUpdateRunState, setRun), [])
 
   const runUpdate = useCallback(async (): Promise<void> => {
-    setPhase('updating')
-    setLog('')
-    const result = await window.api.runUpdate()
-    setPhase(result.ok ? 'done' : 'failed')
+    await window.api.runUpdate()
   }, [])
 
   const relaunch = useCallback(() => window.api.relaunchForUpdate(), [])
 
-  const canSelfUpdate = !!info?.repoRoot
-  // Not up to date ⇒ an update is available (and not mid-run), or one finished downloading and is
-  // waiting on a relaunch. A failed run still has the pending update, so it counts too.
-  const needsAttention = phase === 'done' || (check?.status === 'behind' && phase !== 'updating')
+  const canSelfUpdate = info?.clone.kind === 'found'
+  const attention = updateAttention(run.phase, run.reason, check)
 
-  return { info, check, checking, phase, log, canSelfUpdate, needsAttention, runCheck, runUpdate, relaunch }
+  return {
+    info,
+    check,
+    checking,
+    phase: run.phase,
+    reason: run.reason,
+    log: run.log,
+    canSelfUpdate,
+    attention,
+    needsAttention: attention !== null,
+    runCheck,
+    runUpdate,
+    relaunch
+  }
 }

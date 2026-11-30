@@ -1,0 +1,301 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { UpdateRunner, type RunnerDeps } from '../src/main/updateRunner'
+import type { Ready } from '../src/main/install-core'
+import type { UpdateRunState } from '../src/shared/types'
+
+const C = 'cccccccccccccccccccccccccccccccccccccccc'
+const D = 'dddddddddddddddddddddddddddddddddddddddd'
+const E = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+const flush = () => vi.advanceTimersByTimeAsync(0)
+const behind = (sha: string) => ({ status: 'behind' as const, sha })
+const ready = (sha: string): Ready => ({ sha, version: '1.0.0', dir: `next-${sha}` })
+
+type Gate = Awaited<ReturnType<RunnerDeps['preflight']>>
+
+function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { rejectedSha?: string; canBuild?: boolean } = {}) {
+  const builds: Array<{ exit: (code: number | null, signal?: string | null) => Promise<void> }> = []
+  const paused: boolean[] = []
+  const removed: string[] = []
+  const published: UpdateRunState[] = []
+  let gate: Gate = { ok: true }
+  let staged: Ready | null = null
+  const deps: RunnerDeps = {
+    preflight: async () => gate,
+    start: () => {
+      let resolve: (v: { code: number | null; signal: string | null }) => void = () => {}
+      const exited = new Promise<{ code: number | null; signal: string | null }>((r) => (resolve = r))
+      builds.push({
+        exit: async (code, signal = null) => {
+          resolve({ code, signal })
+          await flush()
+        }
+      })
+      return { pid: 4200 + builds.length, exited }
+    },
+    readReady: () => staged,
+    removeSlotsExcept: (dir) => removed.push(dir),
+    readLogTail: async () => 'npm ERR! build failed\n',
+    pauseChecks: (p) => paused.push(p),
+    publish: (s) => published.push(s)
+  }
+  const runner = new UpdateRunner(deps, initial, opts)
+  return {
+    runner,
+    builds,
+    paused,
+    removed,
+    published,
+    setGate: (g: Gate) => (gate = g),
+    stage: (r: Ready | null) => (staged = r),
+    check: async (sha: string) => {
+      runner.onCheck(behind(sha))
+      await flush()
+    }
+  }
+}
+
+beforeEach(() => vi.useFakeTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('UpdateRunner', () => {
+  it('starts one build on behind, shows building, and pauses checks', async () => {
+    const h = harness()
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+    expect(h.runner.state).toEqual({ phase: 'building', log: '' })
+    expect(h.runner.building).toBe(true)
+    expect(h.paused).toEqual([true])
+  })
+
+  it('does not start a second build while one is in flight', async () => {
+    const h = harness()
+    await h.check(D)
+    await h.check(E)
+    expect(h.builds).toHaveLength(1)
+  })
+
+  it('a successful stage becomes ready, resumes checks, and removes superseded slots', async () => {
+    const h = harness()
+    await h.check(D)
+    h.stage(ready(D))
+    await h.builds[0].exit(0)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: D })
+    expect(h.paused).toEqual([true, false])
+    expect(h.removed).toEqual([`next-${D}`])
+    expect(h.runner.building).toBe(false)
+    // The finished build's process group id may belong to something else by now.
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    h.runner.kill()
+    expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('while ready, rebuilds only a commit newer than the staged one, and stays ready during it', async () => {
+    const h = harness({ phase: 'ready', log: '', readySha: C })
+    await h.check(C)
+    expect(h.builds).toHaveLength(0)
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: C })
+    expect(h.published).toEqual([])
+  })
+
+  it('a denied swap stays visible through a newer commit that is paused or fails to build', async () => {
+    const denied: UpdateRunState = { phase: 'failed', reason: 'swap-denied', log: '', readySha: C }
+    const h = harness(denied)
+    h.stage(ready(C))
+    h.setGate({ ok: false, reason: 'dirty' })
+    await h.check(D)
+    expect(h.runner.state).toEqual(denied)
+    h.setGate({ ok: true })
+    await h.check(E)
+    expect(h.runner.state).toEqual(denied)
+    await h.builds[0].exit(30)
+    expect(h.runner.state).toEqual(denied)
+    expect(h.published).toEqual([])
+  })
+
+  it('adopts an update staged outside the runner instead of rebuilding it or prescribing setup', async () => {
+    const h = harness({ phase: 'blocked', reason: 'no-clone', log: '' })
+    h.setGate({ ok: false, reason: 'no-clone' })
+    h.stage(ready(D))
+    await h.check(D)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: D })
+    expect(h.builds).toHaveLength(0)
+    await h.check(E)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: D })
+  })
+
+  it('a successful rebuild moves readySha to the new commit', async () => {
+    const h = harness({ phase: 'ready', log: '', readySha: C })
+    await h.check(D)
+    h.stage(ready(D))
+    await h.builds[0].exit(0)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: D })
+  })
+
+  it('a failed rebuild stays ready with the old commit and is not retried for that commit', async () => {
+    const h = harness({ phase: 'ready', log: '', readySha: C })
+    await h.check(D)
+    await h.builds[0].exit(30)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: C })
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+    await h.check(E)
+    expect(h.builds).toHaveLength(2)
+  })
+
+  it('a build failure shows the log and suppresses that commit until main moves or Try again', async () => {
+    const h = harness()
+    await h.check(D)
+    await h.builds[0].exit(30)
+    expect(h.runner.state).toEqual({ phase: 'failed', reason: 'build', log: 'npm ERR! build failed\n' })
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+    await h.check(E)
+    expect(h.builds).toHaveLength(2)
+    await h.builds[1].exit(30)
+    await h.runner.retry()
+    await flush()
+    expect(h.builds).toHaveLength(3)
+  })
+
+  it('Try again lifts the suppression even when the clone is paused at the time', async () => {
+    const h = harness()
+    await h.check(D)
+    await h.builds[0].exit(30)
+    h.setGate({ ok: false, reason: 'dirty' })
+    await h.runner.retry()
+    await flush()
+    expect(h.runner.state).toMatchObject({ phase: 'blocked', reason: 'dirty' })
+    h.setGate({ ok: true })
+    await h.check(D)
+    expect(h.builds).toHaveLength(2)
+  })
+
+  it('two Try again clicks before the clone check answers start one build', async () => {
+    const h = harness()
+    await h.check(D)
+    await h.builds[0].exit(30)
+    void h.runner.retry()
+    void h.runner.retry()
+    await flush()
+    expect(h.builds).toHaveLength(2)
+  })
+
+  it('a network failure retries the same commit at the next check', async () => {
+    const h = harness()
+    await h.check(D)
+    await h.builds[0].exit(20)
+    expect(h.runner.state).toMatchObject({ phase: 'failed', reason: 'network' })
+    await h.check(D)
+    expect(h.builds).toHaveLength(2)
+  })
+
+  it('a runner that cannot build ignores checks and Try again', async () => {
+    const h = harness({ phase: 'idle', log: '' }, { canBuild: false })
+    h.stage(ready(C))
+    await h.check(D)
+    await h.runner.retry()
+    await flush()
+    expect(h.builds).toHaveLength(0)
+    expect(h.published).toEqual([])
+  })
+
+  it('a fast-forward blocked by the clone is not retried automatically, but Try again builds', async () => {
+    const h = harness()
+    await h.check(D)
+    await h.builds[0].exit(23)
+    expect(h.runner.state).toMatchObject({ phase: 'failed', reason: 'merge-blocked' })
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+    await h.runner.retry()
+    await flush()
+    expect(h.builds).toHaveLength(2)
+  })
+
+  it('a divergence is not retried automatically, a held index lock is', async () => {
+    const diverged = harness()
+    await diverged.check(D)
+    await diverged.builds[0].exit(21)
+    expect(diverged.runner.state).toMatchObject({ phase: 'failed', reason: 'diverged' })
+    await diverged.check(D)
+    expect(diverged.builds).toHaveLength(1)
+
+    const busy = harness()
+    await busy.check(D)
+    await busy.builds[0].exit(22)
+    expect(busy.runner.state).toMatchObject({ phase: 'failed', reason: 'git-busy' })
+    await busy.check(D)
+    expect(busy.builds).toHaveLength(2)
+
+    const whileReady = harness({ phase: 'ready', log: '', readySha: C })
+    await whileReady.check(D)
+    await whileReady.builds[0].exit(22)
+    expect(whileReady.runner.state).toEqual({ phase: 'ready', log: '', readySha: C })
+  })
+
+  it('a dirty clone blocks without building, and a later clean check builds', async () => {
+    const h = harness()
+    h.setGate({ ok: false, reason: 'dirty' })
+    await h.check(D)
+    expect(h.builds).toHaveLength(0)
+    expect(h.runner.state).toEqual({ phase: 'blocked', reason: 'dirty', log: '' })
+    h.setGate({ ok: true })
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+  })
+
+  it('a pause clears on a later unknown check once the gate is ok, without building', async () => {
+    const h = harness()
+    h.setGate({ ok: false, reason: 'dirty' })
+    await h.check(D)
+    h.setGate({ ok: true })
+    h.runner.onCheck({ status: 'unknown', reason: 'offline' })
+    await flush()
+    expect(h.runner.state).toEqual({ phase: 'idle', log: '' })
+    expect(h.builds).toHaveLength(0)
+  })
+
+  it('a pause stays while the gate still fails, and a current check clears it regardless', async () => {
+    const h = harness()
+    h.setGate({ ok: false, reason: 'dirty' })
+    await h.check(D)
+    h.runner.onCheck({ status: 'unknown', reason: 'offline' })
+    await flush()
+    expect(h.runner.state).toEqual({ phase: 'blocked', reason: 'dirty', log: '' })
+    h.runner.onCheck({ status: 'current' })
+    await flush()
+    expect(h.runner.state).toEqual({ phase: 'idle', log: '' })
+    expect(h.builds).toHaveLength(0)
+  })
+
+  it('kill() signals the whole process group, and a killed rebuild leaves the staged update ready', async () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    const h = harness({ phase: 'ready', log: '', readySha: C })
+    await h.check(D)
+    h.runner.kill()
+    expect(kill).toHaveBeenCalledWith(-4201, 'SIGTERM')
+    await h.builds[0].exit(null, 'SIGTERM')
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: C })
+  })
+
+  it('a killed first build returns to idle', async () => {
+    vi.spyOn(process, 'kill').mockImplementation(() => true)
+    const h = harness()
+    await h.check(D)
+    h.runner.kill()
+    await h.builds[0].exit(null, 'SIGTERM')
+    expect(h.runner.state).toEqual({ phase: 'idle', log: '' })
+  })
+
+  it('does not auto-build a commit a rollback rejected', async () => {
+    const h = harness({ phase: 'failed', reason: 'rolled-back', log: '' }, { rejectedSha: D })
+    await h.check(D)
+    expect(h.builds).toHaveLength(0)
+    await h.check(E)
+    expect(h.builds).toHaveLength(1)
+  })
+})

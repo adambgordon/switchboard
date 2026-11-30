@@ -1,17 +1,34 @@
 /**
  * Self-updater glue. The check resolves `main`'s tip commit via `git ls-remote` over HTTPS (in a login
- * shell) and compares it to the build's baked __GIT_SHA__; the update shells out to the documented
- * `git pull --ff-only <https> main && npm run setup` in the source repo (found by walking up for `.git`),
- * streaming output back, then relaunches into the rebuilt .app. Everything goes through git over HTTPS —
- * never SSH (which `origin` uses and a GUI-spawned `git` can't reliably reach), and never the GitHub REST
- * API (unauthenticated, shared-IP rate-limited — see remoteMainSha / docs/gotchas.md).
+ * shell) and compares it to the build's baked __GIT_SHA__. When it is behind, UpdateRunner starts a
+ * background build in the source clone: fetch, fast-forward, then `node scripts/setup.mjs --stage`, at
+ * background priority with its output in a log file. The staged build applies when the app quits
+ * (selfInstall.ts). Everything goes through git over HTTPS — never SSH (which a GUI-spawned `git`
+ * can't reliably reach), and never the GitHub REST API (unauthenticated, shared-IP
+ * rate-limited — see remoteMainSha / docs/gotchas.md).
  *
- * Pure, unit-tested helpers (repo discovery, SHA comparison, the dev fake) live in updater-core.
+ * Pure, unit-tested helpers (clone discovery and gating, exit codes, the dev fakes) live in updater-core.
  */
 import { app } from 'electron'
-import { spawn } from 'node:child_process'
-import type { UpdateCheck, UpdateInfo, UpdateRunResult } from '../shared/types'
-import { findRepoRootFrom, interpretRemoteSha, parseFakeUpdate } from './updater-core'
+import { execFile, spawn } from 'node:child_process'
+import { closeSync, existsSync, openSync } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { CloneLocation, UpdateCheck, UpdateInfo } from '../shared/types'
+import { MAX_UPDATE_LOG_CHARS } from '../shared/updateLog'
+import { buildRunning, listSlots, readLock, removeLater } from './install-fs'
+import { installContext, requestRelaunch } from './selfInstall'
+import {
+  backgroundBuildScript,
+  classifyClone,
+  findRepoRootFrom,
+  interpretRemoteSha,
+  locateClone,
+  parseFakeUpdate,
+  viaLoginShell,
+  volumeRootOf,
+  type CloneGate
+} from './updater-core'
 
 // Replaced at build time by electron.vite.config's `define`; 'dev' when the config couldn't read git.
 declare const __GIT_SHA__: string
@@ -25,18 +42,31 @@ function buildSha(): string {
   return typeof __GIT_SHA__ === 'string' && __GIT_SHA__ ? __GIT_SHA__ : 'dev'
 }
 
-function repoRoot(): string | null {
-  return findRepoRootFrom(app.getAppPath())
+/**
+ * The source clone: found by walking up from a copy inside it, else the clone recorded in this
+ * bundle's build-info.json. Probes the filesystem only as far as each step needs.
+ */
+function cloneLocation(): CloneLocation {
+  const walkedUp = findRepoRootFrom(app.getAppPath())
+  const recorded = walkedUp ? null : (installContext().info?.cloneRoot ?? null)
+  const recordedIsRepo = recorded !== null && findRepoRootFrom(recorded, 1) === recorded
+  const volume = recorded && !recordedIsRepo ? volumeRootOf(recorded) : null
+  return locateClone({ walkedUp, recorded, recordedIsRepo, volumeMounted: volume ? existsSync(volume) : true })
 }
 
 export function buildInfo(): UpdateInfo {
   const sha = buildSha()
+  const clone = cloneLocation()
+  const ctx = installContext()
   return {
     version: app.getVersion(),
     sha,
     shaShort: sha === 'dev' ? 'dev' : sha.slice(0, 7),
-    repoRoot: repoRoot(),
-    packaged: app.isPackaged
+    repoRoot: clone.kind === 'found' ? clone.root : null,
+    packaged: app.isPackaged,
+    installed: ctx.installed,
+    installPath: ctx.layout?.app ?? null,
+    clone
   }
 }
 
@@ -47,8 +77,9 @@ export function buildInfo(): UpdateInfo {
  * so any user behind a shared egress IP has that pool drained by ambient traffic and the check 403s
  * unpredictably (a public app has no token to raise the limit). git's smart-HTTP transport
  * (`github.com`, not the REST API) isn't subject to that limit. A login shell gives git the PATH and
- * TLS configuration a GUI app lacks — the same reason runUpdate uses one, and why we avoid hitting the
- * API over node:https (Electron's BoringSSL trusts only its bundled CA set; see docs/gotchas.md).
+ * TLS configuration a GUI app lacks — the same reason the background build uses one, and why we avoid
+ * hitting the API over node:https (Electron's BoringSSL trusts only its bundled CA set; see
+ * docs/gotchas.md).
  */
 function remoteMainSha(): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -101,49 +132,89 @@ export async function checkForUpdates(): Promise<UpdateCheck> {
   }
 }
 
-/**
- * Run the documented update in the source repo, streaming each output line to `onProgress`. Pulls over
- * HTTPS (public repo → no SSH/auth) and `--ff-only` so a dirty/diverged tree fails cleanly instead of
- * creating a merge; then `npm run setup` (deps + node-pty rebuild + electron-builder package). Spawns a
- * LOGIN shell so git/npm are on PATH (a GUI app's own PATH is minimal — same reason the terminal does).
- * Resolves ok=false on any failure, or immediately in a dev run (the build only makes sense packaged).
- */
-export function runUpdate(onProgress: (line: string) => void): Promise<UpdateRunResult> {
-  if (!app.isPackaged) {
-    onProgress('Updates run only in the packaged app, not in `npm run dev`.\n')
-    return Promise.resolve({ ok: false, code: null })
-  }
-  const root = repoRoot()
-  if (!root) {
-    onProgress('Could not find this app’s source repo — update manually instead.\n')
-    return Promise.resolve({ ok: false, code: null })
-  }
+/** Whether a background build may run now: the clone is found, clean, on `main`, and not building. */
+export function preflightClone(): Promise<CloneGate | { ok: false; reason: 'no-clone' | 'clone-unavailable' }> {
+  const clone = cloneLocation()
+  if (clone.kind === 'missing') return Promise.resolve({ ok: false, reason: 'no-clone' })
+  if (clone.kind === 'unavailable') return Promise.resolve({ ok: false, reason: 'clone-unavailable' })
   const shell = process.env.SHELL || '/bin/zsh'
-  const script = [
-    'set -e',
-    'echo "» Pulling latest from main…"',
-    `git pull --ff-only ${REPO_HTTPS} ${BRANCH}`,
-    'echo "» Building (this takes a minute or two)…"',
-    'npm run setup',
-    'echo "» Done — reopen to finish."'
-  ].join('\n')
-  const child = spawn(shell, ['-lc', script], { cwd: root, env: process.env })
-  child.stdout.setEncoding('utf8')
-  child.stderr.setEncoding('utf8')
-  child.stdout.on('data', (d: string) => onProgress(d))
-  child.stderr.on('data', (d: string) => onProgress(d))
+  const script = 'git symbolic-ref --short -q HEAD; echo; git status --porcelain --untracked-files=no'
   return new Promise((resolve) => {
-    child.on('error', (err) => {
-      onProgress(`\n✖ ${err.message}\n`)
-      resolve({ ok: false, code: null })
+    execFile(shell, ['-lc', script], { cwd: clone.root, timeout: 8000, env: process.env }, (err, stdout) => {
+      if (err) {
+        resolve({ ok: false, reason: 'clone-unavailable' })
+        return
+      }
+      const [branch = '', ...rest] = stdout.split('\n')
+      const pid = readLock(clone.root)?.pid ?? null
+      resolve(classifyClone({ branch, porcelain: rest.join('\n'), lockPid: pid, lockAlive: pid !== null && buildRunning(pid) }))
     })
-    child.on('close', (code) => resolve({ ok: code === 0, code }))
   })
 }
 
-/** Relaunch into the rebuilt bundle. process.execPath points inside the .app, which the repackage just
- *  overwrote in place, so the relaunched process loads the new build. */
+function updateLogPath(): string {
+  return join(app.getPath('userData'), 'update.log')
+}
+
+/**
+ * Start the background build in the clone. It runs at background priority (`taskpolicy -b`) in its own
+ * process group, so a quit can stop the whole tree. Output goes to a file rather than a pipe, because a
+ * pipe whose reader has quit fails the build's next write with EPIPE. `stage` builds beside a running
+ * install, and the build installs directly otherwise.
+ */
+export function startBackgroundBuild(stage: boolean): {
+  pid: number
+  exited: Promise<{ code: number | null; signal: string | null }>
+} {
+  const clone = cloneLocation()
+  if (clone.kind !== 'found') throw new Error('no clone')
+  const shell = process.env.SHELL || '/bin/zsh'
+  const run = viaLoginShell(shell, backgroundBuildScript({ remote: REPO_HTTPS, branch: BRANCH, stage }))
+  const fd = openSync(updateLogPath(), 'w')
+  try {
+    const child = spawn('/usr/sbin/taskpolicy', ['-b', ...run.args], {
+      cwd: clone.root,
+      env: { ...process.env, ...run.env },
+      detached: true,
+      stdio: ['ignore', fd, fd]
+    })
+    const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+      child.on('error', () => resolve({ code: 30, signal: null }))
+      child.on('exit', (code, signal) => resolve({ code, signal }))
+    })
+    if (child.pid === undefined) throw new Error('build did not start')
+    return { pid: child.pid, exited }
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** The last part of the build log, read once when a build fails. */
+export async function readLogTail(): Promise<string> {
+  try {
+    const file = await open(updateLogPath(), 'r')
+    try {
+      const { size } = await file.stat()
+      const length = Math.min(size, MAX_UPDATE_LOG_CHARS)
+      const buf = Buffer.alloc(length)
+      await file.read(buf, 0, length, size - length)
+      return buf.toString('utf8')
+    } finally {
+      await file.close()
+    }
+  } catch {
+    return ''
+  }
+}
+
+/** Deferred removal of every staged slot but `dir`, once a newer stage has replaced them. */
+export function removeSlotsExcept(dir: string): void {
+  const l = installContext().layout
+  if (!l) return
+  setTimeout(() => removeLater(listSlots(l).filter((s) => s !== dir).map((s) => join(l.update, s))), 10_000).unref()
+}
+
+/** Relaunch now: quit, apply the staged update at will-quit, and launch the installed app again. */
 export function relaunchForUpdate(): void {
-  app.relaunch()
-  app.quit()
+  requestRelaunch()
 }
