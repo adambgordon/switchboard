@@ -438,12 +438,20 @@ export const IPC = {
   updatesCheck: 'updates:check', // compare the build commit to main via Git
   updatesCheckStateGet: 'updates:checkStateGet',
   updatesCheckStateChanged: 'updates:checkStateChanged', // push (UpdateCheckState)
-  updatesRun: 'updates:run', // git pull + npm run setup in the source repo
-  updatesProgress: 'updates:progress', // push (line) — streamed update output
+  updatesRun: 'updates:run', // Try again: start the background build, ignoring a failed commit's suppression
   updatesRunStateGet: 'updates:runStateGet',
   updatesRunStateChanged: 'updates:runStateChanged', // push (UpdateRunState)
-  updatesRelaunch: 'updates:relaunch' // renderer -> main: quit + relaunch into the rebuilt app
+  updatesRelaunch: 'updates:relaunch', // renderer -> main: quit, apply the staged update, relaunch
+  appMounted: 'app:mounted' // renderer -> main: the app rendered; the first window's proves the build healthy
 } as const
+
+/** Where this build's source clone is. `found` → it can rebuild itself. `missing` → no clone at the
+ *  recorded path (null when nothing was recorded). `unavailable` → the recorded path is on a volume
+ *  that isn't mounted right now. */
+export type CloneLocation =
+  | { kind: 'found'; root: string }
+  | { kind: 'missing'; path: string | null }
+  | { kind: 'unavailable'; path: string }
 
 /** Build identity + whether this copy can rebuild itself. */
 export interface UpdateInfo {
@@ -458,13 +466,18 @@ export interface UpdateInfo {
   repoRoot: string | null
   /** false for `npm run dev`; the in-app update only operates on the packaged .app. */
   packaged: boolean
+  /** This copy runs from the install target (e.g. /Applications/Switchboard.app). */
+  installed: boolean
+  /** The install target this copy installs to, or null when unpackaged. */
+  installPath: string | null
+  clone: CloneLocation
 }
 
 /** Result of comparing the build's baked commit to `main`'s tip SHA (via `git ls-remote`). Binary:
  *  'behind' means an update exists — git smart-HTTP yields the tip SHA only, not a commit count. */
 export type UpdateCheck =
   | { status: 'current' }
-  | { status: 'behind' }
+  | { status: 'behind'; sha?: string }
   | { status: 'unknown'; reason: string }
 
 export interface UpdateCheckState {
@@ -551,17 +564,32 @@ export interface WindowInit {
 }
 
 
-/** Terminal result of an in-app update run (git pull + npm run setup). */
-export interface UpdateRunResult {
-  ok: boolean
-  code: number | null
-}
+/** idle → building (background build) → ready (staged; applies at quit). `failed` and `blocked` carry a
+ *  reason. A rebuild while `ready` keeps the phase `ready`, so Relaunch now stays valid throughout. */
+export type UpdateRunPhase = 'idle' | 'building' | 'ready' | 'failed' | 'blocked'
 
-export type UpdateRunPhase = 'idle' | 'updating' | 'done' | 'failed'
+export type UpdateRunReason =
+  | 'dirty'
+  | 'off-main'
+  | 'busy'
+  | 'no-clone'
+  | 'clone-unavailable'
+  | 'network'
+  | 'diverged'
+  | 'git-busy'
+  | 'merge-blocked'
+  | 'build'
+  | 'install'
+  | 'swap-denied'
+  | 'rolled-back'
 
 export interface UpdateRunState {
   phase: UpdateRunPhase
+  reason?: UpdateRunReason
+  /** Tail of the build log, set when a build fails. */
   log: string
+  /** The commit of the staged build, while `ready`. */
+  readySha?: string
 }
 
 /** The typed surface exposed on `window.api` by the preload bridge. */
@@ -766,15 +794,14 @@ export interface SwitchboardApi {
   checkForUpdates(force?: boolean): Promise<UpdateCheck>
   getUpdateCheckState(): Promise<UpdateCheckState>
   onUpdateCheckState(cb: (state: UpdateCheckState) => void): () => void
-  /** Run `git pull --ff-only <https> main && npm run setup` in the source repo, streaming output via
-   *  onUpdateProgress. Resolves when it finishes (ok=false on any failure, or in a dev run). */
-  runUpdate(): Promise<UpdateRunResult>
-  /** Streamed stdout/stderr lines from an in-flight runUpdate. Returns an unsubscribe fn. */
-  onUpdateProgress(cb: (line: string) => void): () => void
+  /** Try again after a failure: start the background build now. Progress arrives as run-state pushes. */
+  runUpdate(): Promise<void>
   getUpdateRunState(): Promise<UpdateRunState>
   onUpdateRunState(cb: (state: UpdateRunState) => void): () => void
-  /** Quit and relaunch into the freshly-built .app (after a successful runUpdate). */
+  /** Quit, apply the staged update, and relaunch through LaunchServices. */
   relaunchForUpdate(): void
+  /** The app has rendered in this window. */
+  appMounted(): void
 }
 
 /** Config knobs shared across processes. */

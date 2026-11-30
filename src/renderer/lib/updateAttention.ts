@@ -1,0 +1,20 @@
+import type { UpdateCheck, UpdateRunPhase, UpdateRunReason } from '../../shared/types'
+
+/** Why the gear carries a dot: an update is ready to apply, or an update needs the user to act. */
+export type UpdateAttention = 'ready' | 'action' | null
+
+/**
+ * A dot means "go relaunch" or "something needs you". Failures that retry on their own (offline, a
+ * busy git) and pauses that are the user's own doing (uncommitted changes, another branch, an
+ * unplugged drive) carry none. A moved clone never fixes itself, so it does once an update exists.
+ */
+export function updateAttention(
+  phase: UpdateRunPhase,
+  reason: UpdateRunReason | undefined,
+  check: UpdateCheck | null
+): UpdateAttention {
+  if (phase === 'ready') return 'ready'
+  if (phase === 'failed' && reason !== 'network' && reason !== 'git-busy') return 'action'
+  if (phase === 'blocked' && reason === 'no-clone' && check?.status === 'behind') return 'action'
+  return null
+}

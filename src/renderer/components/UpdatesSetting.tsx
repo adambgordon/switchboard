@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { UpdateCheck } from '@shared/types'
+import type { UpdateCheck, UpdateInfo, UpdateRunReason } from '@shared/types'
 import type { Updates } from '../lib/useUpdates'
 
 // The documented manual update (README / AGENTS.md "Update Switchboard"), shown when this copy can't
-// rebuild itself (moved out of its dist/ folder).
+// find the folder it was built from.
 const MANUAL_CMD = 'git pull && npm run setup'
 
 function statusText(check: UpdateCheck | null): string {
@@ -13,6 +13,58 @@ function statusText(check: UpdateCheck | null): string {
   return check.reason === 'dev'
     ? 'Dev build — updates apply to the packaged app'
     : 'Couldn’t check for updates'
+}
+
+/** The status line and, when there is more to say, a note below it, for a failed or paused update. */
+function runText(phase: 'failed' | 'blocked', reason: UpdateRunReason | undefined, info: UpdateInfo | null): { status: string; note: string | null } {
+  if (phase === 'blocked') {
+    switch (reason) {
+      case 'dirty':
+        return { status: 'Updates paused', note: 'The source folder has uncommitted changes.' }
+      case 'off-main':
+        return { status: 'Updates paused', note: 'The source folder isn’t on its main branch.' }
+      case 'busy':
+        return { status: 'Updates paused', note: 'Another build is running in the source folder.' }
+      case 'clone-unavailable':
+        return {
+          status: 'Updates paused',
+          note: 'The folder this app was built from isn’t available right now. Is its drive connected?'
+        }
+      default: {
+        const path = info?.clone.kind === 'missing' ? info.clone.path : null
+        return {
+          status: 'Can’t update automatically',
+          note: `Can’t find the folder this app was built from${path ? ` (${path})` : ''}. If you moved it, run this there:`
+        }
+      }
+    }
+  }
+  switch (reason) {
+    case 'network':
+      return { status: 'Couldn’t download the update', note: 'It tries again at the next check.' }
+    case 'git-busy':
+      return { status: 'Couldn’t update the source folder', note: 'Another git command was using it. It tries again at the next check.' }
+    case 'merge-blocked':
+      return {
+        status: 'Couldn’t update the source folder',
+        note: 'Git couldn’t fast-forward it to main. The output below names the cause, often an untracked file in the way. Fix it, then use Try again.'
+      }
+    case 'diverged':
+      return { status: 'Update failed', note: 'The source folder’s main has commits that aren’t on GitHub.' }
+    case 'install':
+      return { status: 'Couldn’t install the update', note: null }
+    case 'swap-denied':
+      return {
+        status: 'Couldn’t install the update',
+        note:
+          'macOS blocked Switchboard from replacing itself. Allow it in System Settings → Privacy & Security → ' +
+          'App Management, then use Try again. Or quit Switchboard and run “npm run setup” in Terminal.'
+      }
+    case 'rolled-back':
+      return { status: 'Update rolled back', note: 'The new version didn’t start, so Switchboard went back to the previous one.' }
+    default:
+      return { status: 'Update failed', note: null }
+  }
 }
 
 function useCyclingDots(active: boolean): string {
@@ -52,16 +104,16 @@ interface Props {
  * The Updates control on the Preferences → Application page. A thin presenter over the App-owned
  * `useUpdates` state (so a launch-time check and the gear/nav attention dot share it). Single-button-
  * per-state: every state surfaces exactly ONE action (or none), never a row of choices. While a check
- * is in flight the action slot holds a disabled "Checking…" button. The in-app update runs only on the
- * packaged app with its source repo findable; otherwise it shows the manual command. See useUpdates.ts
- * and src/main/updater.ts.
+ * is in flight the action slot holds a disabled "Checking…" button. Updates download and build in the
+ * background on their own; the only actions are checking, trying again after a failure, and relaunching
+ * into a staged update. See useUpdates.ts and src/main/updateRunner.ts.
  */
 export default function UpdatesSetting({ updates }: Props): ReactNode {
-  const { info, check, checking, phase, log, canSelfUpdate, runCheck, runUpdate, relaunch } = updates
+  const { info, check, checking, phase, reason, log, runCheck, runUpdate, relaunch } = updates
   const [copied, setCopied] = useState(false)
   const mounted = useRef(true)
   const logRef = useRef<HTMLPreElement>(null)
-  const updatingDots = useCyclingDots(phase === 'updating')
+  const updatingDots = useCyclingDots(phase === 'building')
 
   // Re-check when the page (re)opens, but never disturb an in-flight / finished run — a re-check only
   // touches `checking`/`check`, so the gear/nav dot stays put (runCheck keeps the last result).
@@ -74,7 +126,7 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount (page open), not on every tick
   }, [])
 
-  // Keep the streamed log pinned to its newest line.
+  // Keep the failure log pinned to its newest line.
   useEffect(() => {
     const el = logRef.current
     if (el) el.scrollTop = el.scrollHeight
@@ -88,12 +140,10 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
     }, 1200)
   }, [])
 
-  // Self-update needs the source repo (always found in production; in `npm run dev` too — runUpdate
-  // itself is gated to the packaged app in main, so clicking in dev just reports that).
-  const detached = phase === 'idle' && check?.status === 'behind' && !canSelfUpdate
-  // The log ("mini terminal") auto-closes once the update succeeds — only an in-flight or FAILED run
-  // keeps it open (a failure needs the output to read the error).
-  const showLog = phase === 'updating' || phase === 'failed'
+  const text = phase === 'failed' || phase === 'blocked' ? runText(phase, reason, info) : null
+  const manual = phase === 'blocked' && (reason === 'no-clone' || reason === 'clone-unavailable')
+  // Only a failure keeps the log open, because its output carries the error.
+  const showLog = phase === 'failed' && log.length > 0
 
   // Exactly one action per state (or none).
   const btn = (label: string, onClick: () => void, disabled = false): ReactNode => (
@@ -102,32 +152,31 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
     </button>
   )
   let button: ReactNode = null
-  if (phase === 'done') button = btn('Relaunch', () => relaunch())
-  else if (phase === 'failed') button = btn('Try again', () => void runUpdate())
+  if (phase === 'ready') button = btn('Relaunch now', () => relaunch())
+  else if (phase === 'failed')
+    button = btn('Try again', () => (reason === 'swap-denied' ? relaunch() : void runUpdate()))
+  else if (manual) button = btn(copied ? 'Copied' : 'Copy command', copyCmd)
   else if (phase === 'idle') {
     if (checking) button = btn('Checking…', () => {}, true)
     else if (check?.status === 'current') button = btn('Check again', () => void runCheck())
-    else if (check?.status === 'behind' && canSelfUpdate)
-      button = btn('Download update', () => void runUpdate())
-    else if (detached) button = btn(copied ? 'Copied' : 'Copy command', copyCmd)
     else if (check?.status === 'unknown' && check.reason !== 'dev')
       button = btn('Try again', () => void runCheck())
-    // 'unknown' + dev → no button (status only)
+    // 'behind' → no button: the build starts on its own. 'unknown' + dev → no button (status only).
   }
-  // phase 'updating' → no button (the log carries it)
+  // 'building' and the remaining 'blocked' pauses → no button.
 
-  // The status line reflects the phase (an in-flight / finished run) over the last check result. While
-  // re-checking we keep the LAST known status visible ("Up to date" stays put) so the version/status
-  // block doesn't change height and shift — the disabled "Checking…" button already signals activity,
-  // and a non-empty status differs from it so it never reads twice. On the first check there's no prior
-  // status (empty); .sb-update-status reserves a line's height in CSS so it doesn't shift when it fills.
+  // The status line reflects the run over the last check result. While re-checking we keep the LAST
+  // known status visible ("Up to date" stays put) so the version/status block doesn't change height and
+  // shift — the disabled "Checking…" button already signals activity, and a non-empty status differs
+  // from it so it never reads twice. On the first check there's no prior status (empty);
+  // .sb-update-status reserves a line's height in CSS so it doesn't shift when it fills.
   const displayStatus: ReactNode =
-    phase === 'updating'
+    phase === 'building'
       ? <UpdatingStatus dots={updatingDots} />
-      : phase === 'done'
-        ? 'Update complete'
-        : phase === 'failed'
-          ? 'Update failed'
+      : phase === 'ready'
+        ? 'Update ready, applies when you quit'
+        : text
+          ? text.status
           : checking
             ? check
               ? statusText(check)
@@ -146,13 +195,13 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
           <span className="sb-update-status">{displayStatus}</span>
         </div>
 
-        {detached ? (
+        {manual ? (
           <div className="sb-update-manual">
-            <span className="sb-update-note">
-              This app isn’t in its source folder, so it can’t update itself — run this in the repo:
-            </span>
+            <span className="sb-update-note">{text?.note}</span>
             <code className="sb-update-cmd mono">{MANUAL_CMD}</code>
           </div>
+        ) : text?.note ? (
+          <span className="sb-update-note">{text.note}</span>
         ) : null}
 
         {showLog ? (
@@ -162,7 +211,8 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
         ) : null}
       </div>
       <div className="sb-setting-desc">
-        Updating pulls the latest source and rebuilds the app; reopen it once to finish.
+        Switchboard updates itself in the background. A new version takes effect the next time you quit and
+        reopen it.
       </div>
     </div>
   )

@@ -39,7 +39,6 @@ import {
 } from '../shared/types'
 import { parseTabDragPayload } from '../shared/tabDrag'
 import { EMPTY_SESSION_INDEX, retainHiddenSessions, visibleTabDrag } from '../shared/sessionVisibility'
-import { appendUpdateLog } from '../shared/updateLog'
 import {
   BoundTabReservations,
   retireInitialTabClaim,
@@ -62,9 +61,20 @@ import { SessionWatcher } from './sessions/watcher'
 import { PtyManager } from './pty/manager'
 import { syncTrafficLights } from './trafficLights'
 import { setTabsMenuEnabled } from './menu'
-import { buildInfo, checkForUpdates, runUpdate, relaunchForUpdate } from './updater'
-import { singleFlight } from './updater-core'
+import {
+  buildInfo,
+  checkForUpdates,
+  preflightClone,
+  readLogTail,
+  relaunchForUpdate,
+  removeSlotsExcept,
+  startBackgroundBuild
+} from './updater'
+import { parseFakeRun } from './updater-core'
 import { UpdateChecks } from './updateChecks'
+import { UpdateRunner } from './updateRunner'
+import { initialRunState, installContext, rejectedSha } from './selfInstall'
+import { readReady } from './install-fs'
 import { LatestTask } from './latestTask'
 import { TranscriptLoader, type TranscriptSource } from './transcriptLoader'
 import { loadTabWorkspace, TabWorkspaceStore } from './tabWorkspaceStore'
@@ -204,7 +214,6 @@ const pendingSnapshots = new Map<
   }
 >()
 
-let updateRunState: UpdateRunState = { phase: 'idle', log: '' }
 
 function claimTabsForWindow(windowId: number, sessionIds: string[]): void {
   const releases = claimWindowTabs(tabOwner, windowId, sessionIds.filter((id) => !isHidden(id)), pendingTabClaims)
@@ -279,29 +288,42 @@ async function transferTerminal(
   })
 }
 
-function emitUpdateRunState(): void {
-  broadcast(IPC.updatesRunStateChanged, updateRunState)
-}
+// Dev/QA: a forced run state holds the Updates control in that state, and check results never start a
+// real build. SWITCHBOARD_FAKE_UPDATING=1 also forces `building`.
+const fakeRunState: UpdateRunState | null =
+  parseFakeRun(process.env.SWITCHBOARD_FAKE_UPDATE_RUN) ??
+  (process.env.SWITCHBOARD_FAKE_UPDATING === '1' ? { phase: 'building', log: '' } : null)
 
-const runUpdateOnce = singleFlight(async () => {
-  updateChecks.setPaused(true)
-  updateRunState = { phase: 'updating', log: '' }
-  emitUpdateRunState()
-  const result = await runUpdate((line) => {
-    updateRunState = { ...updateRunState, log: appendUpdateLog(updateRunState.log, line) }
-    broadcast(IPC.updatesProgress, line)
-  })
-  updateRunState = { ...updateRunState, phase: result.ok ? 'done' : 'failed' }
-  updateChecks.setPaused(result.ok)
-  emitUpdateRunState()
-  return result
-})
+const updateRunner = new UpdateRunner(
+  {
+    preflight: preflightClone,
+    start: () => startBackgroundBuild(installContext().installed),
+    readReady: () => {
+      const l = installContext().layout
+      return l ? readReady(l) : null
+    },
+    removeSlotsExcept,
+    readLogTail,
+    pauseChecks: (paused) => updateChecks.setPaused(paused),
+    publish: (state) => broadcast(IPC.updatesRunStateChanged, state)
+  },
+  fakeRunState ?? initialRunState(),
+  { rejectedSha: rejectedSha(), canBuild: app.isPackaged && !fakeRunState }
+)
 
 const updateChecks = new UpdateChecks(
   checkForUpdates,
-  (state) => broadcast(IPC.updatesCheckStateChanged, state),
+  (state) => {
+    broadcast(IPC.updatesCheckStateChanged, state)
+    if (!state.checking && state.check) updateRunner.onCheck(state.check)
+  },
   { periodic: app.isPackaged && process.env.SWITCHBOARD_SMOKE !== '1' }
 )
+
+/** Stop an in-flight background build. Called at will-quit, before a staged update is applied. */
+export function killUpdateBuild(): void {
+  updateRunner.kill()
+}
 const onUpdateCheckWake = (): void => updateChecks.wake()
 
 function endTabDrag(): void {
@@ -1209,13 +1231,13 @@ export function registerIpc(): void {
     }
   )
 
-  // --- self-update: check compares the build commit to main via Git; run shells out to
-  // `git pull --ff-only <https> main && npm run setup` in the source repo, streaming output. ---
+  // --- self-update: the check compares the build commit to main via Git; a `behind` result starts a
+  // background build (UpdateRunner) whose staged result applies at quit. `updatesRun` is Try again. ---
   ipcMain.handle(IPC.updatesGetInfo, () => buildInfo())
   ipcMain.handle(IPC.updatesCheck, (_e, force: boolean) => updateChecks.check(force === true))
   ipcMain.handle(IPC.updatesCheckStateGet, () => updateChecks.state)
-  ipcMain.handle(IPC.updatesRun, () => runUpdateOnce())
-  ipcMain.handle(IPC.updatesRunStateGet, () => updateRunState)
+  ipcMain.handle(IPC.updatesRun, () => updateRunner.retry())
+  ipcMain.handle(IPC.updatesRunStateGet, () => updateRunner.state)
   ipcMain.on(IPC.updatesRelaunch, () => relaunchForUpdate())
   powerMonitor.on('resume', onUpdateCheckWake)
   if (process.env.SWITCHBOARD_SMOKE !== '1' && process.env.SWITCHBOARD_FAKE_UPDATING !== '1') {

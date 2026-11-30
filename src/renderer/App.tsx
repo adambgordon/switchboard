@@ -229,8 +229,13 @@ export default function App() {
     (hex: string | null) => applyDotColor(hex, themeResolved),
     [themeResolved]
   )
+  // Tells main the app rendered. The first window's is what confirms a freshly updated build healthy:
+  // a page that loads but whose script or preload fails never gets here.
+  useEffect(() => window.api.appMounted(), [])
   const darkIcon = useDarkIcon()
   const updates = useUpdates()
+  // While an update is ready or needs the user, Preferences opens where its one action is.
+  const preferencesHome = updates.needsAttention ? 'application' : 'appearance'
   const focused = useWindowFocus()
   // A window opened to show one conversation. It is the same app with the rail hidden — ⌘B brings the
   // browser back — rather than a second, cut-down shell. `persist: false` is load-bearing: layout
@@ -2474,7 +2479,7 @@ export default function App() {
           setSettingsPage(null)
         } else if (mod && e.key === ',') {
           e.preventDefault()
-          setSettingsPage((p) => (p === 'appearance' ? null : 'appearance'))
+          setSettingsPage((p) => (p === preferencesHome ? null : preferencesHome))
         } else if (mod && (e.key === '/' || e.key === '?')) {
           e.preventDefault()
           setSettingsPage((p) => (p === 'shortcuts' ? null : 'shortcuts'))
@@ -2568,9 +2573,10 @@ export default function App() {
         e.preventDefault()
         if (selectedId) toggleUnread(selectedId)
       } else if (mod && e.key === ',') {
-        // ⌘, — macOS-standard Preferences shortcut; opens the Preferences modal to its Appearance page.
+        // ⌘, — macOS-standard Preferences shortcut; opens the Preferences modal to its Appearance page,
+        // or to Application while an update needs attention, as the gear does.
         e.preventDefault()
-        setSettingsPage('appearance')
+        setSettingsPage(preferencesHome)
       } else if (mod && (e.key === '/' || e.key === '?')) {
         // Displayed as ⌘? (reads as "help"); accept ⌘/ too so Shift doesn't matter. Opens the
         // Preferences modal to its Shortcuts page.
@@ -2607,6 +2613,7 @@ export default function App() {
   }, [
     query,
     settingsPage,
+    preferencesHome,
     infoModal,
     whatsNewOpen,
     findOpen,
@@ -2656,10 +2663,10 @@ export default function App() {
         canGoForward={historyAvailability.forward}
         onBack={() => goHistory(-1)}
         onForward={() => goHistory(1)}
-        onOpenSettings={() => setSettingsPage('appearance')}
+        onOpenSettings={() => setSettingsPage(preferencesHome)}
         resolvedTheme={themeResolved}
         onToggleTheme={toggleTheme}
-        updatesNeedAttention={updates.needsAttention}
+        updatesAttention={updates.attention}
         split={paneLayout.panes.length > 1}
         splitDisabled={paneLayout.panes.length < 2 && !canSplitActiveTab(paneLayout)}
         onToggleSplit={tabsEnabled ? toggleSplit : undefined}
