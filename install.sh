@@ -18,8 +18,8 @@ fail() {
   exit 1
 }
 
-# Whether `node` is on PATH and its major version is exactly $1. A newer Node's npm can refuse the
-# lockfile, so it doesn't count.
+# Whether `node` is on PATH and its major version is exactly $1. The build is verified on that one
+# major, so a newer one doesn't count.
 node_is() {
   have=$(node --version 2>/dev/null) || return 1
   have=${have#v}

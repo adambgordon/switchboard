@@ -1,6 +1,5 @@
 // Rebuild native modules (node-pty) against the installed Electron's ABI.
-// We call @electron/rebuild's programmatic API directly because its yargs-based
-// CLI breaks under Node 26's stricter ESM loader.
+// Calls @electron/rebuild's programmatic API to force-rebuild only node-pty.
 import { rebuild } from '@electron/rebuild'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
