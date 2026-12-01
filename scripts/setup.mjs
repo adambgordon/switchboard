@@ -22,6 +22,35 @@ if (process.platform !== 'darwin') {
   process.exit(1)
 }
 
+// Switchboard opens conversations in the agents' own CLIs. Without either, the app still builds and
+// browses nothing, so this only warns.
+try {
+  execFileSync('/bin/sh', ['-c', 'command -v claude || command -v codex'], { stdio: 'ignore' })
+} catch {
+  console.warn('! Neither `claude` (Claude Code) nor `codex` (Codex) is on your PATH.')
+  console.warn('  Switchboard opens conversations in them; install one before using it.\n')
+}
+
+// The build needs exactly the Node major named in .nvmrc: a newer Node's npm can refuse the lockfile.
+const nvmrc = readFileSync(join(projectDir, '.nvmrc'), 'utf8').trim()
+const requiredNode = Number(nvmrc.replace(/^v/, '').split('.')[0])
+if (!Number.isInteger(requiredNode) || requiredNode <= 0) {
+  console.error(`✗ .nvmrc should name a Node major version, but it holds "${nvmrc}".`)
+  process.exit(1)
+}
+if (Number(process.versions.node.split('.')[0]) !== requiredNode) {
+  console.error(`✗ Switchboard needs Node ${requiredNode}; this is Node ${process.versions.node}.`)
+  console.error('  Install it, then re-run `npm run setup`. With nvm, in this folder:\n')
+  console.error('      nvm install\n')
+  console.error(`  With Homebrew, install it and put it first on PATH:\n`)
+  console.error(`      brew install node@${requiredNode}`)
+  console.error(`      export PATH="$(brew --prefix node@${requiredNode})/bin:$PATH"\n`)
+  console.error(`  Or download Node ${requiredNode} from https://nodejs.org.`)
+  process.exit(1)
+}
+// Every command setup runs, npm's included, uses this node rather than whichever one PATH finds first.
+process.env.PATH = `${dirname(process.execPath)}:${process.env.PATH ?? ''}`
+
 // Preflight: node-pty compiles native code, which needs the Xcode Command Line Tools.
 // Fail fast with the exact fix rather than deep inside a compiler error.
 try {
@@ -136,8 +165,23 @@ const current = /^CURRENT (.+)$/m.exec(result)?.[1]
 console.log('\n✓ Setup complete.\n')
 if (installed) {
   console.log(`  Installed: ${installed}\n`)
-  console.log('  Open the app — run:\n')
-  console.log(`      open "${installed}"\n`)
+  // Only for a person at a terminal. The app runs setup without a terminal, sometimes without
+  // --stage, and opening the install from there would start a second Switchboard.
+  let opened = false
+  if (process.stdout.isTTY) {
+    try {
+      execFileSync('/usr/bin/open', [installed], { stdio: 'ignore' })
+      opened = true
+    } catch {
+      /* the command below still opens it */
+    }
+  }
+  if (opened) {
+    console.log('  Opened Switchboard.\n')
+  } else {
+    console.log('  Open the app — run:\n')
+    console.log(`      open "${installed}"\n`)
+  }
   console.log('  Then use it like a normal Mac app: add it to your Dock like any other app.')
 } else if (staged) {
   console.log('  Switchboard is running. The update applies when you quit it.\n')
@@ -146,4 +190,9 @@ if (installed) {
   console.log('  To reinstall it, quit Switchboard, then run `npm run setup` again.\n')
 }
 console.log('  Switchboard updates itself from here on. Re-run `npm run setup` any time to rebuild.')
-console.log('  Note: Switchboard drives the `claude` CLI — make sure Claude Code is installed.')
+// Only after this run installed or staged a build: after CURRENT, the app still updates from whichever
+// clone built it, which may be another one.
+if (installed || staged) {
+  console.log(`  Keep this folder: ${projectDir}`)
+  console.log('  The installed app updates from it, so moving or deleting it pauses updates.')
+}

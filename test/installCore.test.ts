@@ -17,6 +17,7 @@ import {
   relaunchArgs,
   slotExe,
   slotsSafeToDelete,
+  stableNodePath,
   type BuildInfo,
   type Ready,
   type UpdateState
@@ -338,6 +339,53 @@ describe('parsing', () => {
       rejectedSha: D,
       dockDone: true
     })
+  })
+
+  it('parseBuildInfo keeps a recorded node path and parses a build without one', () => {
+    const node = '/Users/example/Node Versions/26.1.0/bin/node'
+    expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: node }))).toEqual({ ...info(C), nodePath: node })
+    expect(parseBuildInfo(JSON.stringify(info(C)))).not.toHaveProperty('nodePath')
+    // A value that isn't a path is dropped rather than failing the whole file.
+    expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: 26 }))).toEqual(info(C))
+    expect(parseBuildInfo(JSON.stringify({ ...info(C), nodePath: '' }))).toEqual(info(C))
+  })
+})
+
+describe('stableNodePath', () => {
+  // Opt links as Homebrew lays them out, under a prefix that isn't the default one.
+  const links: Record<string, string> = {
+    '/Users/example/brew home/opt/node@26/bin/node': '/Users/example/brew home/Cellar/node@26/26.1.0_1/bin/node',
+    '/Users/example/brew home/opt/node/bin/node': '/Users/example/brew home/Cellar/node/27.0.0/bin/node'
+  }
+  // Like realpathSync, which throws for a missing link.
+  const realpath = (p: string): string => {
+    const target = links[p]
+    if (target === undefined) throw new Error(`ENOENT: no such file or directory, realpath '${p}'`)
+    return target
+  }
+
+  it("records a Homebrew node by its formula's opt link, which follows upgrades", () => {
+    expect(stableNodePath('/Users/example/brew home/Cellar/node@26/26.1.0_1/bin/node', realpath)).toBe(
+      '/Users/example/brew home/opt/node@26/bin/node'
+    )
+    expect(stableNodePath('/Users/example/brew home/Cellar/node/27.0.0/bin/node', realpath)).toBe(
+      '/Users/example/brew home/opt/node/bin/node'
+    )
+  })
+
+  it('keeps the Cellar path when the opt link names another version or is missing', () => {
+    // The link already moved to Node 27, so it isn't the node that ran this build.
+    expect(stableNodePath('/Users/example/brew home/Cellar/node/26.4.0/bin/node', realpath)).toBe(
+      '/Users/example/brew home/Cellar/node/26.4.0/bin/node'
+    )
+    expect(stableNodePath('/Users/example/brew home/Cellar/node@25/25.0.0/bin/node', realpath)).toBe(
+      '/Users/example/brew home/Cellar/node@25/25.0.0/bin/node'
+    )
+  })
+
+  it('keeps any other node as it is', () => {
+    const nvm = '/Users/example/.nvm/versions/node/v26.1.0/bin/node'
+    expect(stableNodePath(nvm, () => nvm)).toBe(nvm)
   })
 })
 

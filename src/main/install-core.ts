@@ -22,6 +22,8 @@ export interface BuildInfo {
   appId: string
   productName: string
   cloneRoot: string
+  /** The node that ran the build, which the app's updates run setup with. Absent from older builds. */
+  nodePath?: string
 }
 
 export interface Ready {
@@ -87,10 +89,29 @@ const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 
 export function parseBuildInfo(text: string | null): BuildInfo | null {
   const o = parseObject(text)
   if (!o || o.schema !== 1) return null
-  const { sha, version, appId, productName, cloneRoot } = o
+  const { sha, version, appId, productName, cloneRoot, nodePath } = o
   if (!isText(sha) || !SHA.test(sha)) return null
   if (!isText(version) || !isText(appId) || !isText(productName) || !isText(cloneRoot)) return null
-  return { schema: 1, sha, version, appId, productName, cloneRoot }
+  const info: BuildInfo = { schema: 1, sha, version, appId, productName, cloneRoot }
+  if (isText(nodePath)) info.nodePath = nodePath
+  return info
+}
+
+/**
+ * The node path a build records. Homebrew runs a formula's node from a versioned Cellar folder, which
+ * the formula's next upgrade deletes, so that node is recorded by the formula's opt link instead, which
+ * follows upgrades. Only while the link still resolves to the running binary; any other path is kept,
+ * including when the link is missing (`realpath` throws, as `realpathSync` does).
+ */
+export function stableNodePath(execPath: string, realpath: (path: string) => string): string {
+  const m = /^(.+)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath)
+  if (!m) return execPath
+  const opt = `${m[1]}/opt/${m[2]}/bin/node`
+  try {
+    return realpath(opt) === execPath ? opt : execPath
+  } catch {
+    return execPath
+  }
 }
 
 export function parseReady(text: string | null): Ready | null {

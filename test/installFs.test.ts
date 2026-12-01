@@ -434,11 +434,13 @@ describe('the build lock holder', () => {
   })
 
   // The real script, copied into a folder that isn't a clone: past the lock check it stops with exit 1.
+  // Its .nvmrc comes along, because setup checks the Node version before the lock.
   const hasTools = spawnSync('xcode-select', ['-p']).status === 0
   const runSetup = (lockPid: number): number | null => {
     const project = join(root, 'project')
     mkdirSync(join(project, 'scripts'), { recursive: true })
     cpSync(fileURLToPath(new URL('../scripts/setup.mjs', import.meta.url)), join(project, 'scripts', 'setup.mjs'))
+    cpSync(fileURLToPath(new URL('../.nvmrc', import.meta.url)), join(project, '.nvmrc'))
     writeFileSync(join(project, '.switchboard-build.json'), JSON.stringify({ pid: lockPid, sha: C }))
     return spawnSync(process.execPath, [join(project, 'scripts', 'setup.mjs')], { stdio: 'ignore' }).status
   }
@@ -446,5 +448,65 @@ describe('the build lock holder', () => {
   it.runIf(hasTools)('setup waits for a live setup run, and ignores a lock whose pid now runs something else', () => {
     expect(runSetup(fakeSetup().pid!)).toBe(50)
     expect(runSetup(process.pid)).toBe(1)
+  })
+})
+
+describe("setup's Node check", () => {
+  // The real script in a folder that isn't a clone, so a run that gets past the check stops soon after.
+  const runSetup = (nvmrc: string) => {
+    const project = join(root, 'project')
+    mkdirSync(join(project, 'scripts'), { recursive: true })
+    cpSync(fileURLToPath(new URL('../scripts/setup.mjs', import.meta.url)), join(project, 'scripts', 'setup.mjs'))
+    writeFileSync(join(project, '.nvmrc'), nvmrc)
+    return spawnSync(process.execPath, [join(project, 'scripts', 'setup.mjs')], { encoding: 'utf8' })
+  }
+  const major = Number(process.versions.node.split('.')[0])
+
+  it.each([
+    ['newer', major - 1],
+    ['older', major + 1]
+  ])('stops when this Node is %s than the major .nvmrc names', (_how, pinned) => {
+    const r = runSetup(`${pinned}\n`)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain(`Switchboard needs Node ${pinned}; this is Node ${process.versions.node}.`)
+    // It stops there: the later checks also exit 1, so the status alone can't tell.
+    expect(r.stderr).not.toMatch(/Command Line Tools are required|must run in a git clone/)
+  })
+
+  it('accepts any release of the pinned major, and goes on to the next check', () => {
+    // The next check to stop it is the Command Line Tools, or, with them installed, the missing clone.
+    expect(runSetup(`v${major}.0.0\n`).stderr).toMatch(/Command Line Tools are required|must run in a git clone/)
+  })
+})
+
+describe("setup's agent check", () => {
+  // The real script with a PATH holding only the given agents' CLIs. Its .nvmrc names another major, so
+  // the Node check stops it right after the agent check.
+  const runSetup = (agents: string[]) => {
+    const project = join(root, 'project')
+    const bin = join(root, 'bin')
+    mkdirSync(join(project, 'scripts'), { recursive: true })
+    mkdirSync(bin, { recursive: true })
+    cpSync(fileURLToPath(new URL('../scripts/setup.mjs', import.meta.url)), join(project, 'scripts', 'setup.mjs'))
+    writeFileSync(join(project, '.nvmrc'), `${Number(process.versions.node.split('.')[0]) + 1}\n`)
+    for (const agent of agents) {
+      writeFileSync(join(bin, agent), '#!/bin/sh\n')
+      chmodSync(join(bin, agent), 0o755)
+    }
+    return spawnSync(process.execPath, [join(project, 'scripts', 'setup.mjs')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` }
+    }).stderr
+  }
+  const warning = 'Neither `claude` (Claude Code) nor `codex` (Codex) is on your PATH.'
+
+  it('warns when neither agent is on PATH', () => {
+    expect(runSetup([])).toContain(warning)
+  })
+
+  it.each([['claude'], ['codex']])('does not warn when only %s is on PATH', (agent) => {
+    const stderr = runSetup([agent])
+    expect(stderr).toContain('Switchboard needs Node')
+    expect(stderr).not.toContain(warning)
   })
 })

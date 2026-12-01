@@ -98,14 +98,21 @@ export interface RunExit {
  * the lock file is gone by the time anything could look for it. Any other failed fast-forward, such as
  * an untracked file the update would overwrite, stays failed until the user acts (23), and git's own
  * message in the log names the cause.
+ *
+ * Setup runs with the node named by `SWITCHBOARD_NODE` while that file is still executable, with that
+ * node's directory leading PATH so npm and npx match it, and with the login shell's `node` otherwise
+ * (unset, or uninstalled since the build). The path travels in the environment for the same reason
+ * the script does (see viaLoginShell), and may contain spaces.
  */
 export function backgroundBuildScript(o: { remote: string; branch: string; stage: boolean }): string {
+  const args = `scripts/setup.mjs${o.stage ? ' --stage' : ''}`
   return [
     `echo "» Fetching ${o.branch}…"`,
     `git fetch -q ${o.remote} ${o.branch} || exit 20`,
     'git merge-base --is-ancestor HEAD FETCH_HEAD || exit 21',
     'out=$(git merge --ff-only --no-overwrite-ignore -q FETCH_HEAD 2>&1) || { printf \'%s\\n\' "$out"; case "$out" in *index.lock*) exit 22;; esac; exit 23; }',
-    `exec node scripts/setup.mjs${o.stage ? ' --stage' : ''}`
+    `if [ -x "$SWITCHBOARD_NODE" ]; then PATH="\${SWITCHBOARD_NODE%/*}:$PATH"; export PATH; exec "$SWITCHBOARD_NODE" ${args}; fi`,
+    `exec node ${args}`
   ].join('\n')
 }
 
