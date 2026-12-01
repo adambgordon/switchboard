@@ -170,9 +170,9 @@ export function startBackgroundBuild(stage: boolean): {
   if (clone.kind !== 'found') throw new Error('no clone')
   const shell = process.env.SHELL || '/bin/zsh'
   const run = viaLoginShell(shell, backgroundBuildScript({ remote: REPO_HTTPS, branch: BRANCH, stage }))
-  // The node that built this copy, while it is still installed; the login shell's node otherwise.
+  // The node that built this copy. The script falls back to the login shell's node when it is gone.
   const node = installContext().info?.nodePath
-  const nodeEnv = node && existsSync(node) ? { SWITCHBOARD_NODE: node } : {}
+  const nodeEnv = node ? { SWITCHBOARD_NODE: node } : {}
   const fd = openSync(updateLogPath(), 'w')
   try {
     const child = spawn('/usr/sbin/taskpolicy', ['-b', ...run.args], {

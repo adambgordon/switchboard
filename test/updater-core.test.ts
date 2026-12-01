@@ -313,6 +313,8 @@ describe('backgroundBuildScript', () => {
   it('runs setup with the recorded node, whose folder leads PATH', () => {
     const node = recordedNode()
     expect(run(env.PATH, true, { SWITCHBOARD_NODE: node }).status).toBe(0)
+    // Setup builds the fetched commit, so it runs only after the fast-forward.
+    expect(head(clone)).toBe(head(join(root, 'upstream')))
     expect(setupArgs()).toEqual(['--stage'])
     expect(recordedNodePath()?.split(':')[0]).toBe(dirname(node))
   })
@@ -322,6 +324,13 @@ describe('backgroundBuildScript', () => {
     expect(run(env.PATH, false, { SWITCHBOARD_NODE: undefined }).status).toBe(0)
     expect(setupArgs()).toEqual([])
     expect(recordedNodePath()).toBeNull()
+  })
+
+  it("runs setup with the login shell's node when the recorded node was uninstalled", () => {
+    const node = recordedNode()
+    rmSync(node)
+    expect(run(env.PATH, true, { SWITCHBOARD_NODE: node }).status).toBe(0)
+    expect(setupArgs()).toEqual(['--stage'])
   })
 
   it('exits 20 without running setup when the fetch fails', () => {

@@ -357,7 +357,12 @@ describe('stableNodePath', () => {
     '/Users/example/brew home/opt/node@26/bin/node': '/Users/example/brew home/Cellar/node@26/26.1.0_1/bin/node',
     '/Users/example/brew home/opt/node/bin/node': '/Users/example/brew home/Cellar/node/27.0.0/bin/node'
   }
-  const realpath = (p: string): string | null => links[p] ?? null
+  // Like realpathSync, which throws for a missing link.
+  const realpath = (p: string): string => {
+    const target = links[p]
+    if (target === undefined) throw new Error(`ENOENT: no such file or directory, realpath '${p}'`)
+    return target
+  }
 
   it("records a Homebrew node by its formula's opt link, which follows upgrades", () => {
     expect(stableNodePath('/Users/example/brew home/Cellar/node@26/26.1.0_1/bin/node', realpath)).toBe(

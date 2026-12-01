@@ -80,13 +80,7 @@ function buildInfoFile(): Plugin {
         appId: pkg.build.appId,
         productName: pkg.build.productName,
         cloneRoot: root,
-        nodePath: stableNodePath(process.execPath, (p) => {
-          try {
-            return realpathSync(p)
-          } catch {
-            return null
-          }
-        })
+        nodePath: stableNodePath(process.execPath, realpathSync)
       }
       this.emitFile({ type: 'asset', fileName: 'build-info.json', source: JSON.stringify(info, null, 2) + '\n' })
     }

@@ -306,7 +306,8 @@ describe('install.sh', () => {
   it('installs whichever major .nvmrc names with Homebrew', () => {
     makeClone(clone())
     writeFileSync(join(clone(), '.nvmrc'), '24\n')
-    setNode(null)
+    // Node 26 is on PATH, so only a check that reads .nvmrc goes on to install anything.
+    setNode('26.1.0')
     addBrew('24.3.0')
     expect(install().status).toBe(0)
     expect(calls().filter((c) => c.startsWith('brew ') || c.startsWith('npm '))).toEqual([
