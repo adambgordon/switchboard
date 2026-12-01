@@ -160,6 +160,32 @@ function itemStreamLines(opts: { cwd?: string; userItem?: object } = {}): object
 }
 
 describe('extractCodexMetaFromText', () => {
+  it('counts completed compactions from top-level rollout checkpoints', () => {
+    const lines: object[] = [
+      { type: 'session_meta', payload: { cwd: '/project', originator: 'codex-tui' } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'What does {"type":"compacted"} mean?' } },
+      { type: 'event_msg', payload: { type: 'compacted' } },
+      { type: 'compacted', payload: null }
+    ]
+    const meta = () => extractCodexMetaFromText(jsonl(lines), 'thread', 1, 1)
+    expect(meta()).toMatchObject({ compactionCount: 0, messageCount: 1 })
+
+    lines.push(
+      {
+        type: 'compacted',
+        payload: {
+          message: 'Earlier work',
+          replacement_history: [{ type: 'compacted', payload: { message: 'Older checkpoint' } }]
+        }
+      },
+      { type: 'event_msg', payload: { type: 'context_compacted' } }
+    )
+    expect(meta()).toMatchObject({ compactionCount: 1, messageCount: 1 })
+
+    lines.push({ type: 'compacted', payload: { message: 'More recent work' } })
+    expect(meta()).toMatchObject({ compactionCount: 2, messageCount: 1 })
+  })
+
   it('ignores delegation keys outside session metadata and preserves full transcript content', () => {
     const prompt = 'Discuss guardian reviews\n' + 'Transcript details. '.repeat(1000)
     const text = jsonl([
