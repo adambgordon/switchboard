@@ -13,10 +13,7 @@ import { describe, expect, it } from 'vitest'
 //
 // An ALLOWLIST, deliberately — not a blocklist of known-bad registries. The risk is not any one
 // registry, it is whichever host turns up next. An allowlist catches the ones nobody anticipated.
-//
-// github.com is legitimate: @electron/node-gyp resolves over git+ssh as a transitive
-// dependency of @electron/rebuild. `new URL()` parses that shape fine and yields `github.com`.
-const ALLOWED_HOSTS = new Set(['registry.npmjs.org', 'github.com'])
+const ALLOWED_HOSTS = new Set(['registry.npmjs.org'])
 
 // Resolved relative to THIS FILE rather than process.cwd(), so a different vitest working
 // directory cannot make the test read the wrong file — or no file — and quietly pass.
@@ -46,7 +43,7 @@ describe('package-lock.json registry hosts', () => {
     // Without this the host check could pass vacuously. A lockfile schema change, a rename,
     // or a broken walk would yield an empty list, and asserting "none of zero entries is
     // bad" is not a guard. The bound is only about non-emptiness — it is deliberately far
-    // below the current count (661) so that legitimately dropping dependencies does not
+    // below the current count (577) so that legitimately dropping dependencies does not
     // fail the suite.
     expect(resolved.length).toBeGreaterThan(100)
   })
