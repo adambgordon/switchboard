@@ -2,7 +2,7 @@
 
 > Subsystem traps worth knowing — read before touching the terminal, the menu, fonts, or the build. Indexed from the repo `AGENTS.md` (see its **Deep reference** section); these rules are normative.
 
-- **node-pty rebuild:** use `npm run rebuild` (= `node scripts/rebuild-native.mjs`). The `@electron/rebuild` CLI crashes under Node 26 (yargs/ESM), so we call its programmatic API directly.
+- **node-pty rebuild:** use `npm run rebuild` (= `node scripts/rebuild-native.mjs`), which calls `@electron/rebuild`'s programmatic API to force-rebuild only node-pty.
 - **⌘R refreshes the terminal — it does NOT reload (the app installs a custom menu).**
   - **Why reload is destructive here.** Electron's default menu binds ⌘R / ⇧⌘R to the `reload` / `forceReload` roles. A renderer reload destroys every xterm buffer, and the main process keeps **no** PTY output to replay (`PtyManager` only streams live bytes; the renderer-side `ptyStream` backlog is wiped on reload) — so the remounted `TerminalView`s attach to an **empty** backlog and an idle `claude` emits nothing ⇒ every live terminal goes **blank**, recoverable only by a *real dimension change* (which is why a manual zoom restores them).
   - **The custom menu.** `src/main/menu.ts` (`installAppMenu`, called from `index.ts` `whenReady`) replaces the default with mostly **role-based submenus** (`appMenu` / `editMenu` / `windowMenu`) plus a custom **File** (Close Window + Quit) — so the standard menus and shortcuts (copy/paste/quit/close/zoom/window) are untouched. **Don't drop the File menu** — its absence reads as a broken app. (Quit sits in both the app menu, per macOS convention, and File; the shared ⌘Q is harmless since both quit.)
