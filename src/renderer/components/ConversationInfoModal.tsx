@@ -219,6 +219,9 @@ export default function ConversationInfoModal({ open, meta, pty, startInEdit, on
 
           <Section label="Activity">
             <Row label="Messages">{formatCount(meta?.messageCount ?? 0)}</Row>
+            <Row label="Compactions">
+              {meta?.compactionCount == null ? '—' : formatCount(meta.compactionCount)}
+            </Row>
             {sizeBytes > 0 && <Row label="Size">{formatBytes(sizeBytes)}</Row>}
             {durationMs != null && <Row label="Duration">{formatDuration(durationMs)}</Row>}
           </Section>

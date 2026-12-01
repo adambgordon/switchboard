@@ -599,6 +599,7 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
   let sdkLineSeen = false
   let otherLineSeen = false
   let messageCount = 0
+  let compactionCount = 0
   let model: string | null = null
   let outputTokens = 0
   let inputBaseTokens = 0
@@ -646,6 +647,9 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
         continue
       case 'last-prompt':
         if (typeof obj.lastPrompt === 'string') lastPrompt = obj.lastPrompt
+        continue
+      case 'system':
+        if (obj.subtype === 'compact_boundary' && obj.isSidechain !== true) compactionCount += 1
         continue
       case 'user':
       case 'assistant':
@@ -733,6 +737,7 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
     gitBranch,
     mtime,
     messageCount,
+    compactionCount,
     version,
     sizeBytes,
     model,

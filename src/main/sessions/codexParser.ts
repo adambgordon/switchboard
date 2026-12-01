@@ -304,6 +304,7 @@ export function extractCodexMetaFromText(
   let firstUser: string | null = null
   let lastUser: string | null = null
   let messageCount = 0
+  let compactionCount = 0
   let firstActivityAt: number | null = null
   let lastActivityAt: number | null = null
 
@@ -346,6 +347,10 @@ export function extractCodexMetaFromText(
     if (obj.type === 'turn_context') {
       if (cwd == null && typeof payload.cwd === 'string' && payload.cwd.length > 0) cwd = payload.cwd
       if (typeof payload.model === 'string' && payload.model.length > 0) model = payload.model
+      continue
+    }
+    if (obj.type === 'compacted') {
+      compactionCount += 1
       continue
     }
 
@@ -463,6 +468,7 @@ export function extractCodexMetaFromText(
     gitBranch: null, // not in the rollout (lives in Codex's threads DB); surfaced in a later phase.
     mtime,
     messageCount,
+    compactionCount,
     version,
     sizeBytes,
     model,

@@ -66,6 +66,7 @@ export default function PaneHeader({
 }: Props) {
   const live = !!pty
   const agent = meta?.agent ?? pty?.agent ?? null
+  const compactionCount = meta?.compactionCount ?? 0
 
   return (
     <header className="sb-pane-header" data-tip-group="">
@@ -94,6 +95,14 @@ export default function PaneHeader({
               </span>
               <span className="sb-sep" aria-hidden="true" />
               <span>{formatCount(meta.messageCount)} msg</span>
+              {compactionCount > 0 && (
+                <>
+                  <span className="sb-sep" aria-hidden="true" />
+                  <span>
+                    {formatCount(compactionCount)} {compactionCount === 1 ? 'compaction' : 'compactions'}
+                  </span>
+                </>
+              )}
               {/* Each collapsible item OWNS its leading separator, so hiding it in a narrow pane does
                   not leave a dangling separator behind. */}
               <span className="sb-pane-meta-part sb-pane-part-cwd">

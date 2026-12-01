@@ -88,6 +88,8 @@ export interface ConversationMeta {
   mtime: number
   /** Count of visible human/agent prose or image messages; excludes tool plumbing and internal records. */
   messageCount: number
+  /** Completed context compactions in this conversation. Older cached and provisional entries can omit it. */
+  compactionCount?: number
   /** claude version that last wrote the file. */
   version: string | null
   /** size of the session JSONL on disk, in bytes. */

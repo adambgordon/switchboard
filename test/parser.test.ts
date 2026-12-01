@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -378,6 +378,30 @@ describe('parseTranscript', () => {
 })
 
 describe('extractMeta', () => {
+  it('counts completed main-chain compactions as boundaries are appended', async () => {
+    const file = path.join(tmpDir, `${randomUUID()}.jsonl`)
+    await writeFile(file, jsonl([
+      { type: 'user', cwd: CWD, message: { role: 'user', content: 'What is a compact_boundary?' } },
+      { type: 'user', message: { role: 'user', content: '<command-name>/compact</command-name>' } },
+      { type: 'summary', summary: 'Project overview' },
+      { type: 'system', subtype: 'turn_duration' },
+      { type: 'attachment', subtype: 'compact_boundary' },
+      { type: 'system', subtype: 'compact_boundary', isSidechain: true, compactMetadata: { trigger: 'manual' } }
+    ]))
+    expect(await extractMeta(file)).toMatchObject({ compactionCount: 0, messageCount: 1 })
+
+    await appendFile(file, jsonl([
+      { type: 'system', subtype: 'compact_boundary', isSidechain: false, compactMetadata: { trigger: 'manual' } },
+      { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'Earlier work' } }
+    ]))
+    expect(await extractMeta(file)).toMatchObject({ compactionCount: 1, messageCount: 1 })
+
+    await appendFile(file, jsonl([
+      { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto' } }
+    ]))
+    expect(await extractMeta(file)).toMatchObject({ compactionCount: 2, messageCount: 1 })
+  })
+
   it('produces correct metadata, skipping malformed/meta lines', async () => {
     const meta = await extractMeta(filePath)
     expect(meta).not.toBeNull()
