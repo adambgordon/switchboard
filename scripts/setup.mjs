@@ -31,7 +31,8 @@ try {
   console.warn('  Switchboard opens conversations in them; install one before using it.\n')
 }
 
-// The build needs exactly the Node major named in .nvmrc: a newer Node's npm can refuse the lockfile.
+// The build needs exactly the Node major named in .nvmrc: it is verified on that one major. Raise
+// .nvmrc only after a stable new major passes a full build, packaging included.
 const nvmrc = readFileSync(join(projectDir, '.nvmrc'), 'utf8').trim()
 const requiredNode = Number(nvmrc.replace(/^v/, '').split('.')[0])
 if (!Number.isInteger(requiredNode) || requiredNode <= 0) {
