@@ -27,7 +27,7 @@ const scrollStateRef = { current: new Map() }
 let serial = 0, transcript, markdown = true, width = 760, copyFault = null
 window.copyFault = stage => { copyFault = stage }
 const render = () => flushSync(() => root.render(
-  <div style={{ width, height: 700, display: 'flex', background: 'var(--paper-pane)' }}>
+  <div style={{ width, height: 700, background: 'var(--paper-pane)' }}>
     <TranscriptView transcript={transcript} loading={false} messageCount={transcript.messages.length}
       scrollStateRef={scrollStateRef} markdownCopy={markdown} />
   </div>
@@ -83,6 +83,18 @@ function point(selector, offset, index = 0) {
   }
   throw new Error('Fixture offset out of bounds: ' + selector + ':' + offset)
 }
+window.fenceLayouts = firstLineLength => Array.from(document.querySelectorAll('.md-pre'), (pre, index) => {
+  const firstLine = document.createRange()
+  firstLine.setStart(...point('.md-pre', 0, index))
+  firstLine.setEnd(...point('.md-pre', firstLineLength, index))
+  const style = getComputedStyle(pre)
+  const textHeight = pre.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+  return {
+    lines: Math.round(textHeight / parseFloat(style.lineHeight)),
+    overflow: pre.scrollWidth - pre.clientWidth,
+    firstLineWidth: Math.round(firstLine.getBoundingClientRect().width)
+  }
+})
 function dispatch(range, reverse) {
   const selection = window.getSelection()
   selection.removeAllRanges()

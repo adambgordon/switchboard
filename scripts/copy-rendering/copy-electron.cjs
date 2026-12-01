@@ -8,9 +8,10 @@ const results = [], failures = []
 let win
 const js = code => win.webContents.executeJavaScript(code)
 const call = (name, ...args) => js(`window.${name}(${args.map(arg => JSON.stringify(arg)).join(',')})`)
-function check(name, actual, expected) {
-  results.push({ name, actual, expected })
-  if (actual !== expected) failures.push({ name, actual, expected })
+function check(name, actual, expected, details) {
+  const result = { name, actual, expected, details }
+  results.push(result)
+  if (actual !== expected) failures.push(result)
 }
 const settle = () => js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
 async function expectRange(name, start, end, expected, reverse = false) {
@@ -48,9 +49,40 @@ async function expectUnselectable(prefix, selectors) {
 const message = (uuid, blocks, role = 'assistant', userKind) => ({ uuid, blocks, role, userKind, timestamp: null, isSidechain: false })
 const text = value => ({ kind: 'text', text: value })
 
+async function checkFenceWrapping(prefix, theme, agent) {
+  const firstLine = '  one  two\tthree'
+  const payload = firstLine + '\n\nA line containing  https://example.org/' + 'x'.repeat(160) + '  ends here.'
+  const wrap = ['MaRkDoWn', 'MD', 'text', 'tXt', 'PlainText', '', 'indented']
+  const tags = [...wrap, 'python', 'markdown-template', 'text/plain']
+  const source = tags.map(tag => tag === 'indented'
+    ? payload.split('\n').map(line => '    ' + line).join('\n')
+    : '```' + tag + '\n' + payload + '\n```').join('\n\n')
+  await call('mountCopy', { source, theme, agent, size: 360 })
+  await js('document.fonts.ready.then(() => true)')
+  const narrowLayouts = await call('fenceLayouts', firstLine.length)
+  for (const mode of ['markdown', 'plain']) {
+    await call('copyMode', mode)
+    check(prefix + 'wrapped-fence/button/' + mode, await call('copyButton', 'Copy code'), payload)
+    await expectRange(prefix + 'wrapped-fence/selection/' + mode,
+      ['.md-pre', 1], ['.md-pre', payload.length - 2], payload.slice(1, -2))
+  }
+  await call('copyWidth', 760)
+  const wideLayouts = await call('fenceLayouts', firstLine.length)
+  for (const [i, tag] of tags.entries()) {
+    const narrow = narrowLayouts[i], wide = wideLayouts[i]
+    const reflows = narrow.lines > wide.lines && wide.lines > 3 && narrow.overflow === 0 && wide.overflow === 0
+    const scrolls = narrow.lines === 3 && wide.lines === 3 && narrow.overflow > wide.overflow && wide.overflow > 0
+    check(prefix + 'fence-layout/' + (tag || 'bare'), wrap.includes(tag) ? reflows : scrolls, true, { narrow, wide })
+    // The short first line has the same indentation, repeated spaces and tab in either layout.
+    if (wrap.includes(tag)) check(prefix + 'fence-whitespace/' + (tag || 'bare'),
+      narrow.firstLineWidth, narrowLayouts[tags.indexOf('python')].firstLineWidth)
+  }
+}
+
 async function run() {
   for (const theme of ['light', 'dark']) for (const agent of ['claude', 'codex']) {
     const prefix = theme + '/' + agent + '/'
+    await checkFenceWrapping(prefix, theme, agent)
     for (const [name, source, marked] of [
       ['bold', 'L **abc** R', 'L **abc** R'], ['italic', 'L *abc* R', 'L *abc* R'],
       ['strike', 'L ~~abc~~ R', 'L ~~abc~~ R'], ['code', 'L `abc` R', 'L `abc` R'],
