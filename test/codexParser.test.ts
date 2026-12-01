@@ -182,7 +182,7 @@ describe('extractCodexMetaFromText', () => {
     )
     expect(meta()).toMatchObject({ compactionCount: 1, messageCount: 1 })
 
-    lines.push({ type: 'compacted', payload: { message: 'More recent work' } })
+    lines.push({ type: 'compacted', payload: {} })
     expect(meta()).toMatchObject({ compactionCount: 2, messageCount: 1 })
   })
 

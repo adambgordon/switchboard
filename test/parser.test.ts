@@ -386,7 +386,7 @@ describe('extractMeta', () => {
       { type: 'summary', summary: 'Project overview' },
       { type: 'system', subtype: 'turn_duration' },
       { type: 'attachment', subtype: 'compact_boundary' },
-      { type: 'system', subtype: 'compact_boundary', isSidechain: true }
+      { type: 'system', subtype: 'compact_boundary', isSidechain: true, compactMetadata: { trigger: 'manual' } }
     ]))
     expect(await extractMeta(file)).toMatchObject({ compactionCount: 0, messageCount: 1 })
 
