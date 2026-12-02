@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-/**
- * Width bounds + default (px) for the unified left pane. The minimum keeps the rail head's one row in
- * Folders mode, where its tools are widest, on one line with room to spare — the head never wraps, so
- * this bound is what holds it there. Re-measure if the head gains anything.
- */
-export const PANE_LIMITS = { min: 300, default: 320, max: 480 } as const
+export const PANE_LIMITS = { default: 320, max: 480 } as const
 
 interface LayoutState {
   paneWidth: number
@@ -18,8 +13,11 @@ const DEFAULTS: LayoutState = {
   paneCollapsed: false
 }
 
-function clamp(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.round(n)))
+// Store the chosen width even when the current toolbar needs more space.
+function paneWidth(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(value, PANE_LIMITS.max)
+    : DEFAULTS.paneWidth
 }
 
 function load(): LayoutState {
@@ -30,11 +28,7 @@ function load(): LayoutState {
     // ignored and missing ones fall back to DEFAULTS, so old layouts degrade cleanly.
     const o = JSON.parse(raw) as Partial<LayoutState>
     return {
-      paneWidth: clamp(
-        typeof o.paneWidth === 'number' ? o.paneWidth : DEFAULTS.paneWidth,
-        PANE_LIMITS.min,
-        PANE_LIMITS.max
-      ),
+      paneWidth: paneWidth(o.paneWidth),
       paneCollapsed: o.paneCollapsed === true
     }
   } catch {
@@ -80,7 +74,7 @@ export function useLayout(opts?: LayoutOptions): Layout {
   }, [state, persist])
 
   const setPaneWidth = useCallback((w: number) => {
-    setState((s) => ({ ...s, paneWidth: clamp(w, PANE_LIMITS.min, PANE_LIMITS.max) }))
+    setState((s) => ({ ...s, paneWidth: paneWidth(w) }))
   }, [])
   const togglePane = useCallback(() => setState((s) => ({ ...s, paneCollapsed: !s.paneCollapsed })), [])
   const resetPane = useCallback(() => setState((s) => ({ ...s, paneWidth: PANE_LIMITS.default })), [])

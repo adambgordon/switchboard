@@ -21,23 +21,27 @@ export default function ResizeHandle({ onResize, onResizeEnd, onResizeStart, onR
   const begin = (e: ReactMouseEvent): void => {
     e.preventDefault()
     const startX = e.clientX
+    const startScale = window.devicePixelRatio
+    let latest = 0
+    // A zoom changes clientX at a stationary screen point. Keep the displacement reached at the scale of the press.
+    const deltaX = (ev: MouseEvent): number => window.devicePixelRatio === startScale ? ev.clientX - startX : latest
     onResizeStart()
     document.body.classList.add('sb-resizing')
 
-    let latest = 0
     let frame: number | null = null
     const flush = (): void => {
       frame = null
       onResize(latest)
     }
     const move = (ev: MouseEvent): void => {
-      latest = ev.clientX - startX
+      latest = deltaX(ev)
       if (frame == null) frame = requestAnimationFrame(flush)
     }
-    const end = (): void => {
+    const end = (ev: MouseEvent): void => {
       if (frame != null) cancelAnimationFrame(frame)
-      onResize(latest)
-      onResizeEnd(latest)
+      const delta = deltaX(ev)
+      onResize(delta)
+      onResizeEnd(delta)
       document.body.classList.remove('sb-resizing')
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', end)

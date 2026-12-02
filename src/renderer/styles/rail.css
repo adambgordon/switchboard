@@ -3,6 +3,7 @@
 
 .sb-rail {
   width: var(--pane-w);
+  min-inline-size: max-content;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -70,9 +71,12 @@
 .sb-rail-head.scrolled::after {
   border-bottom-color: var(--rule);
 }
-/* The head's one row: the grouping toggle on the left, the tools on the right. It never wraps — the
-   pane's minimum width (PANE_LIMITS.min) is set so this row fits in Folders mode, where the tools are
-   widest. Adding anything here means re-measuring that bound. The search field, while open, is a row of its own beneath. */
+/* This row sets the rail's intrinsic minimum. The search field and scrolling list take the available
+   width, so opening search or loading a long conversation title leaves that minimum alone. */
+.sb-rail-sub-row,
+.sb-rail-body {
+  contain: inline-size;
+}
 .sb-rail-head-top {
   display: flex;
   align-items: center;
@@ -134,6 +138,15 @@
 }
 .sb-filter-menu {
   min-width: 150px;
+}
+/* The button sets the right inset. Safe end keeps the menu against it while it fits, then puts the
+   menu's left edge at the viewport inset when its contents need more room. */
+.sb-filter-menu,
+.sb-rail-button-menu {
+  left: 8px;
+  justify-self: safe end;
+  width: max-content;
+  max-width: calc(100vw - 16px);
 }
 .sb-filter-caption {
   padding: 5px 10px 3px;

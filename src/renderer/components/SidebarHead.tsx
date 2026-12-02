@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { SidebarMode } from '../lib/sidebarPrefs'
 import { NO_FILTER, RAIL_CRITERIA, type RailCriterion, type RailFilter } from '../lib/railFilter'
 import { Check, Close, CollapseAll, Compose, ExpandAll, EyeOff, ListFilter, Search } from './icons'
@@ -38,10 +38,19 @@ interface Props {
  * one visit; while any is set the icon is drawn heavier and in full ink, so a narrowed rail is never
  * mistaken for an empty one.
  */
-function FilterMenu({ filter, onChange }: { filter: RailFilter; onChange: (filter: RailFilter) => void }) {
+function FilterMenu({ mode, filter, onChange }: {
+  mode: SidebarMode
+  filter: RailFilter
+  onChange: (filter: RailFilter) => void
+}) {
   const [place, setPlace] = useState<{ top: number; right: number } | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  // Switching grouping moves the button. Focus inside the old menu returns to the button before the menu closes.
+  useLayoutEffect(() => {
+    if (menuRef.current?.contains(document.activeElement)) buttonRef.current?.focus()
+    setPlace(null)
+  }, [mode])
   useEffect(() => {
     if (!place) return
     const onPointer = (e: PointerEvent): void => {
@@ -187,7 +196,7 @@ export default function SidebarHead({
               </button>
             </>
           )}
-          <FilterMenu filter={filter} onChange={onFilterChange} />
+          <FilterMenu mode={mode} filter={filter} onChange={onFilterChange} />
           <button
             className={`sb-rail-search-btn${searchOpen ? ' open' : ''}`}
             onClick={onSearchToggle}
