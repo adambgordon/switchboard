@@ -183,8 +183,8 @@ export default function TranscriptView({
   const refreshScrollRef = useRef<{ scrollTop: number; pinned: boolean } | null>(null)
   // The reading position held through a width change, which rewraps everything above it. Browser scroll
   // anchoring is off (see transcript.css), so it is recorded after each scroll and restored by the width
-  // observer below. `anchorWriteRef` is the scrollTop that observer last wrote: the scroll event that write
-  // causes must not re-record. Re-recording after each restore carries that restore's error into the next, so
+  // observer below. `anchorWriteRef` records a pending scroll from a width clamp or the observer's own
+  // write. Re-recording after each restore carries that restore's error into the next, so
   // a long drag creeps; the anchor stays the one the reader set until they scroll again.
   // `observedWidthRef` is the width that observer last handled. A zoom step rescales scrollTop and fires a
   // scroll event of the browser's own, and animation callbacks run before resize observers, so a recording can
@@ -746,12 +746,14 @@ export default function TranscriptView({
     const ro = new ResizeObserver(() => {
       if (el.clientWidth === observedWidthRef.current) return
       observedWidthRef.current = el.clientWidth
-      if (nearBottomRef.current) {
-        // The observer can precede the native scroll for a clamp to the new bottom. Record that
-        // position now so the smaller scrollTop doesn't look like an upward gesture.
-        if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) lastTopRef.current = el.scrollTop
-        return
+      const top = el.scrollTop
+      // Chromium may have clamped to the new bottom before delivering its scroll event. That
+      // event still belongs to the resize when the anchor already sits within half a pixel.
+      if (top < lastTopRef.current && el.scrollHeight - el.clientHeight - top < 1) {
+        anchorWriteRef.current = top
+        lastTopRef.current = top
       }
+      if (nearBottomRef.current) return
       const anchor = anchorRef.current
       if (!anchor || refreshScrollRef.current || !anchor.el.isConnected) return
       const viewTop = el.getBoundingClientRect().top
@@ -760,10 +762,11 @@ export default function TranscriptView({
       const text = anchor.text
       const glyph = text && !text.range.collapsed ? text.range.getBoundingClientRect() : null
       const rect = glyph?.height ? glyph : anchor.el.getBoundingClientRect()
-      const next = text && glyph?.height ? el.scrollTop + rect.top + text.offset - viewTop
-        : anchoredScrollTop(el.scrollTop, rect.top, rect.height, viewTop, anchor)
-      if (Math.abs(next - el.scrollTop) < 0.5) return
+      const next = text && glyph?.height ? top + rect.top + text.offset - viewTop
+        : anchoredScrollTop(top, rect.top, rect.height, viewTop, anchor)
+      if (Math.abs(next - top) < 0.5) return
       el.scrollTop = next
+      if (el.scrollTop === top) return
       anchorWriteRef.current = el.scrollTop
       lastTopRef.current = el.scrollTop
       measureEdges(el)

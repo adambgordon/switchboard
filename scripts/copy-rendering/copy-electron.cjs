@@ -157,10 +157,12 @@ async function checkFenceReadingPosition(prefix, theme, agent) {
     true, { first, narrowed })
   // Widening brings this source line into the latest-message band without the reader scrolling there.
   const tail = Array.from({ length: 140 }, (_, i) => 'Line ' + (i + 1) + ' red green blue gold amber violet purple azure orange ochre indigo teal')
+  const tailSource = 'Introductory paragraph.\n\n~~~\n' + tail.join('\n') + '\n~~~'
   const offset = tail.slice(0, 104).join('\n').length + 1
   const gap = () => js("(() => { const s = document.querySelector('.transcript-scroll'); return s.scrollHeight - s.clientHeight - s.scrollTop })()")
+  const resizeOnFrame = width => js(`new Promise(resolve => requestAnimationFrame(() => { window.copyWidth(${width}); resolve() }))`)
   const startInBand = async () => {
-    await call('mountCopy', { source: 'Introductory paragraph.\n\n~~~\n' + tail.join('\n') + '\n~~~', theme, agent, size: 360 })
+    await call('mountCopy', { source: tailSource, theme, agent, size: 360 })
     await settle()
     const before = await readAt(offset)
     const clampedGap = await call('copyResizeWithScroll', 760)
@@ -187,7 +189,7 @@ async function checkFenceReadingPosition(prefix, theme, agent) {
   // Widening from an animation frame lets the observer see the clamp before the native scroll.
   await call('copyWidth', 360)
   await settle()
-  await js('new Promise(resolve => requestAnimationFrame(() => { window.copyWidth(760); resolve() }))')
+  await resizeOnFrame(760)
   await settle()
   await call('copyAppend', message('later-tail', [text('A later paragraph.\n\n'.repeat(20))]))
   await settle()
@@ -218,6 +220,29 @@ async function checkFenceReadingPosition(prefix, theme, agent) {
   const afterAppend = await gap()
   check(prefix + 'height-clamp-at-bottom-follows-append', Math.abs(beforeGrow - 130) < 1 && Math.abs(grownGap) < 1 && Math.abs(afterAppend) < 1,
     true, { beforeGrow, grownGap, afterAppend })
+
+  // Calibrate a source glyph at the wide bottom. Read it in the narrow pane at the nearest
+  // device pixel just inside that limit, so the width restore needs no scrollTop write.
+  await call('mountCopy', { source: tailSource, theme, agent, size: 760 })
+  await call('copyHeight', 844)
+  await settle(8)
+  const mark = tail.slice(0, 99).join('\n').length + 1
+  const markY = () => call('fenceGlyphTop', mark)
+  const wideY = await markY()
+  await resizeOnFrame(360)
+  await settle()
+  const scale = await js('devicePixelRatio')
+  await wheel(Math.floor(((await markY()) - wideY) * scale) / scale)
+  const inside = (await markY()) - wideY
+  await resizeOnFrame(760)
+  await settle()
+  const clampGap = await gap(), restoredY = await markY()
+  await call('copyAppend', message('subpixel-tail', [text('Appended paragraph.\n\n'.repeat(20))]))
+  await settle()
+  const appendedY = await markY(), appendedGap = await gap()
+  check(prefix + 'fence-reading/subpixel-clamp-before-append',
+    inside > 0 && inside < 0.5 && Math.abs(clampGap) < 1 && Math.abs(restoredY - wideY) < 0.5 &&
+    Math.abs(appendedY - restoredY) < 1 && appendedGap > 120, true, { inside, clampGap, restoredY, appendedY, appendedGap })
 }
 
 async function run() {
