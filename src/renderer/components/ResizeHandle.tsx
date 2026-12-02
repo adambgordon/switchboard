@@ -34,10 +34,11 @@ export default function ResizeHandle({ onResize, onResizeEnd, onResizeStart, onR
       latest = ev.clientX - startX
       if (frame == null) frame = requestAnimationFrame(flush)
     }
-    const end = (): void => {
+    const end = (ev: MouseEvent): void => {
       if (frame != null) cancelAnimationFrame(frame)
-      onResize(latest)
-      onResizeEnd(latest)
+      const delta = ev.clientX - startX
+      onResize(delta)
+      onResizeEnd(delta)
       document.body.classList.remove('sb-resizing')
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', end)

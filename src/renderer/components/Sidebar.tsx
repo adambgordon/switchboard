@@ -21,6 +21,7 @@ import type { ConversationMenuAction, ConversationMenuEntry } from '@shared/type
 import { Pin, PinOff, Info, NewWindow, Rename, SplitVertical, Stop, Play, Eye, EyeOff } from './icons'
 
 interface Props {
+  railRef: RefObject<HTMLElement>
   /** What to draw — built in App by `buildSidebar`, which keyboard navigation walks too. */
   model: SidebarModel
   mode: SidebarMode
@@ -207,6 +208,7 @@ function EmptyRail({
  * a grouping.
  */
 export default function Sidebar({
+  railRef,
   model,
   mode,
   onModeChange,
@@ -596,7 +598,7 @@ export default function Sidebar({
   }
 
   return (
-    <aside className={`sb-rail ${density}`}>
+    <aside ref={railRef} className={`sb-rail ${density}`}>
       <SidebarHead
         scrolled={scrolled}
         mode={mode}
@@ -687,7 +689,7 @@ export default function Sidebar({
       {ctxMenu && (
         <div
           ref={menuRef}
-          className={`sb-ctxmenu${closing ? ' closing' : ''}`}
+          className={`sb-ctxmenu${ctxMenu.right !== undefined ? ' sb-rail-button-menu' : ''}${closing ? ' closing' : ''}`}
           // A first guess only; the layout effect above places it before paint.
           style={{ top: ctxMenu.anchorBottom + ctxMenu.gap, left: ctxMenu.left, right: ctxMenu.right }}
           onClick={(e) => e.stopPropagation()}

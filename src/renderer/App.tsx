@@ -66,7 +66,7 @@ import {
   restoredWorkspaceApplied,
   tabPersistAction
 } from './lib/tabPersistPolicy'
-import { PANE_LIMITS, useLayout } from './lib/useLayout'
+import { useLayout } from './lib/useLayout'
 import { usePaneLayout } from './lib/usePaneLayout'
 import { useTabsEnabled } from './lib/useTabsEnabled'
 import {
@@ -152,6 +152,7 @@ import MainPane from './components/MainPane'
 import type { TabConversationCommand, TabDescriptor } from './components/TabStrip'
 import Sidebar from './components/Sidebar'
 import ResizeHandle from './components/ResizeHandle'
+import RailResizeHandle from './components/RailResizeHandle'
 import SettingsModal from './components/SettingsModal'
 import ConversationInfoModal from './components/ConversationInfoModal'
 import TooltipLayer from './components/TooltipLayer'
@@ -259,8 +260,7 @@ export default function App() {
     togglePane,
     resetPane
   } = useLayout({ collapseRail: windowInit.collapseRail, persist: !detached })
-  const dragStartRef = useRef(0)
-  const bodyElRef = useRef<HTMLDivElement>(null)
+  const railRef = useRef<HTMLElement>(null)
   // The split divider reports a pointer delta, so a drag needs the fraction it began at AND the
   // container width that delta is a fraction of.
   const panesElRef = useRef<HTMLDivElement>(null)
@@ -2677,11 +2677,11 @@ export default function App() {
       />
       <div
         className="sb-body"
-        ref={bodyElRef}
         style={{ '--pane-w': `${paneWidth}px` } as CSSProperties}
       >
         {!paneCollapsed && (
           <Sidebar
+            railRef={railRef}
             model={sidebarModel}
             mode={sidebarMode}
             onModeChange={setSidebarMode}
@@ -2731,18 +2731,7 @@ export default function App() {
           />
         )}
         {!paneCollapsed && (
-          <ResizeHandle
-            ariaLabel="Resize pane"
-            onResizeStart={() => {
-              dragStartRef.current = paneWidth
-            }}
-            onResize={(dx) => {
-              const width = Math.max(PANE_LIMITS.min, Math.min(PANE_LIMITS.max, dragStartRef.current + dx))
-              bodyElRef.current?.style.setProperty('--pane-w', `${Math.round(width)}px`)
-            }}
-            onResizeEnd={(dx) => setPaneWidth(dragStartRef.current + dx)}
-            onReset={resetPane}
-          />
+          <RailResizeHandle railRef={railRef} onResizeEnd={setPaneWidth} onReset={resetPane} />
         )}
         {/* One or two conversation panes side by side. Keyed by the pane's own id, not its index, so
             splitting and unsplitting never remounts a surviving pane — which would drop its terminal
