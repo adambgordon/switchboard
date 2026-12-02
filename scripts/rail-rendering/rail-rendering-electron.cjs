@@ -14,8 +14,8 @@ const ONLY = new Set((process.env.RAIL_CHECKS || '').split(',').map((s) => s.tri
 const THEMES = ['light', 'dark']
 const DRAG_ZOOMS = [0, 0.5]
 const GEOMETRY_ZOOMS = [-0.5, 0, 0.5]
-// Paint checks, run at every geometry zoom step; the rest run at the drag zoom steps only.
-const GEOMETRY_CHECKS = ['9-selected-fill', '19-picked-fill']
+// Geometry and paint checks run at every zoom step; the rest run at the drag zoom steps only.
+const GEOMETRY_CHECKS = ['9-selected-fill', '15-head-fit', '19-picked-fill']
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const results = []
 const selectedRows = []
@@ -1444,33 +1444,240 @@ CHECKS['9-selected-fill'] = async () => {
   record('9-selected-fill', failures, {})
 }
 
-// The head's one row fits the rail at its minimum width (the host's 300px is PANE_LIMITS.min) in
-// Folders mode, where its tools are widest: every tool on one line, inside the head, clear of the
-// grouping toggle. The head never wraps, so this is what holds the minimum honest as tools are added.
-// The tools stand in the column of the rows' controls, so the head's pencil also centers over a folder
-// header's pencil.
-CHECKS['15-head-fit'] = async () => {
-  const failures = []
-  await reset({ mode: 'folders' })
-  await settle(60)
+// The other rail checks keep their fixed 300px viewport. Here CDP drives the real divider, with the
+// rail flush against the window's left edge and room to drag past the maximum on the right.
+
+function controlRect(selector, label) {
+  return js(`(() => {
+    const elements = [...document.querySelectorAll(${JSON.stringify(selector)})]
+    const el = ${label === undefined ? 'elements[0]' : `elements.find((e) => e.textContent === ${JSON.stringify(label)})`}
+    return el?.getBoundingClientRect().toJSON()
+  })()`)
+}
+
+async function clickControl(selector, label) {
+  const rect = await controlRect(selector, label)
+  if (!rect) throw new Error(`harness: no ${selector} ${label ?? ''}`)
+  const { x, y } = middle(rect)
+  await press(x, y)
+  await release()
+  return rect
+}
+
+async function grabRail() {
+  const handle = await controlRect('[role="separator"][aria-label="Resize pane"]')
+  const start = middle(handle)
+  await press(start.x, start.y)
+  if (!await js(`document.body.classList.contains('sb-resizing')`)) throw new Error('the divider did not grab')
+  return start
+}
+
+const railWidth = async () => (await controlRect('.sb-rail'))?.width
+const savedLayout = () => js("JSON.parse(localStorage.getItem('switchboard.layout'))")
+
+function expectWidth(failures, name, actual, expected, tolerance = 1) {
+  if (!Number.isFinite(actual) || Math.abs(actual - expected) > tolerance) {
+    failures.push(`${name}: ${actual}px, expected ${expected}px ± ${tolerance}`)
+  }
+}
+
+async function checkRailMenu(failures, name, selector, button) {
+  const menu = await controlRect(selector)
+  const viewport = await js('innerWidth')
+  if (!menu || menu.left < 7.9 || menu.right > viewport - 7.9) {
+    failures.push(`${name}: expected an 8px viewport inset, got ${JSON.stringify(menu)} in ${viewport}px`)
+  }
+  // At fractional zoom the button's right inset uses innerWidth rounded to the nearest CSS pixel.
+  if (menu) expectWidth(failures, `${name} left edge`, menu.left, Math.max(8, button.right - menu.width), 0.5)
+}
+
+async function checkMinimum(failures, mode) {
+  const width = await railWidth()
   const g = await js(`(() => {
-    const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top } }
+    const rect = (el) => el.getBoundingClientRect().toJSON()
+    const one = (s) => document.querySelector(s)
+    const many = (s) => [...document.querySelectorAll(s)]
+    const truncates = (s) => many(s).some((el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')
+    const list = one('.sb-rail-body')
     return {
-      head: box(document.querySelector('.sb-rail-head')),
-      mode: box(document.querySelector('.sb-rail-mode')),
-      tools: [...document.querySelectorAll('.sb-rail-head-tools > button')].map(box),
-      pencil: box(document.querySelector('.sb-group-pencil'))
+      head: rect(one('.sb-rail-head')), mode: rect(one('.sb-rail-mode')),
+      tools: many('.sb-rail-head-tools > button').map(rect),
+      pencil: one('.sb-group-pencil') && rect(one('.sb-group-pencil')),
+      rowTitleTruncates: truncates('.sb-row-title'), folderTruncates: truncates('.sb-group-label-text'),
+      listOverflow: list.scrollWidth - list.clientWidth
     }
   })()`)
-  const first = g.tools[0], last = g.tools[g.tools.length - 1]
-  if (g.tools.length < 5) failures.push(`expected the five Folders-mode tools, found ${g.tools.length}`)
-  if (g.tools.some((t) => Math.abs(t.top - first.top) > 0.5)) failures.push('the tools do not sit on one line')
-  if (last.right > g.head.right + 0.5) failures.push(`the last tool overruns the head by ${(last.right - g.head.right).toFixed(2)}px`)
-  const room = first.left - g.mode.right
-  if (room < 8) failures.push(`only ${room.toFixed(2)}px between the grouping toggle and the tools`)
-  const offset = (last.left + last.right) / 2 - (g.pencil.left + g.pencil.right) / 2
-  if (Math.abs(offset) > 0.5) failures.push(`the head's pencil sits ${offset.toFixed(2)}px off the folder pencil's center`)
-  record('15-head-fit', failures, { room: +room.toFixed(2), tools: g.tools.length, pencilOffset: +offset.toFixed(2) })
+  const first = g.tools[0], last = g.tools.at(-1)
+  if (g.tools.length !== (mode === 'Folders' ? 5 : 3)) failures.push(`${mode}: unexpected toolbar: ${g.tools.length} buttons`)
+  if (g.mode.left < g.head.left || last.right > g.head.right + 0.1 ||
+      g.tools.some((t) => Math.abs(t.top - first.top) > 0.5)) failures.push(`${mode}: tools overrun or wrap`)
+  expectWidth(failures, `${mode} minimum toolbar gap`, first.left - g.mode.right, 8)
+  if (g.pencil) expectWidth(failures, 'head and folder pencil centers', middle(last).x, middle(g.pencil).x, 0.5)
+  if (g.listOverflow || !g.rowTitleTruncates || (mode === 'Folders' && !g.folderTruncates)) {
+    failures.push(`${mode}: long titles/folders should truncate inside the list: ${JSON.stringify(g)}`)
+  }
+  // Widen one real control. A fixed per-mode guess can fit today's toolbar exactly.
+  await js(`document.querySelector('.sb-rail-new-btn').style.width = '${last.width + 32}px'`)
+  expectWidth(failures, `${mode} with a wider tool`, await railWidth(), width + 32)
+  await js(`document.querySelector('.sb-rail-new-btn').style.removeProperty('width')`)
+
+  await clickControl('.sb-rail-search-btn')
+  await clickControl('.sb-rail-search-input')
+  await dbg.sendCommand('Input.insertText', { text: 'atlas' })
+  await frames()
+  if (!await js(`document.querySelector('.sb-rail-search-input')?.value === 'atlas' && !!document.querySelector('.sb-row[data-session^="atlas-"]') && !document.querySelector('.sb-row[data-session^="beacon-"]')`)) {
+    failures.push(`${mode}: typing into search did not filter the rows`)
+  }
+  expectWidth(failures, `${mode} with search open`, await railWidth(), width, 0.1)
+  await clickControl('.sb-rail-search-clear')
+  const filterButton = await clickControl('.sb-rail-filter-btn')
+  await checkRailMenu(failures, `${mode} filter`, '.sb-filter-menu', filterButton)
+  const criterion = '.sb-filter-menu [role="menuitemcheckbox"]'
+  await clickControl(criterion, 'Live')
+  if (!await js(`!!document.querySelector('.sb-rail-filter-btn.active')`)) failures.push(`${mode}: Live did not select`)
+  expectWidth(failures, `${mode} with Live selected`, await railWidth(), width, 0.1)
+  await clickControl('.sb-filter-menu [role="menuitem"]', 'Clear filters')
+  return width
+}
+
+async function checkNarrowRowMenus(failures) {
+  const [a, b] = (await js('window.order()')).blocks[0].rows
+  for (const group of [false, true]) {
+    if (group) {
+      await clickRow(a, META)
+      await clickRow(b, META)
+      const picks = await js('window.picks()')
+      if (!picks.includes(a) || !picks.includes(b)) throw new Error(`harness: expected picks ${a}, ${b}, got ${picks}`)
+    }
+    const { x, y } = await rowCenter(a)
+    await hover(x, y)
+    const button = (await call('menuButton', a)).rect
+    const center = middle(button)
+    await press(center.x, center.y)
+    await release()
+    await settle()
+    const labels = await call('menuLabels')
+    if (!labels || (group ? !labels.some((s) => s.includes('2 conversations')) : !labels.includes('Rename…'))) {
+      failures.push(`expected the ${group ? 'group' : 'single row'} menu, got ${JSON.stringify(labels)}`)
+    }
+    await checkRailMenu(failures, group ? 'picked rows' : 'single row', '.sb-ctxmenu:not(.closing)', button)
+    await escapeKey()
+    // A closing menu stays mounted and hit-testable over the rows for one fade.
+    await settle(500)
+  }
+}
+
+CHECKS['15-head-fit'] = async () => {
+  const failures = []
+  const original = win.getContentSize()
+  try {
+    win.setContentSize(720, original[1])
+    await js(`localStorage.removeItem('switchboard.layout')`)
+    await reset({ layout: 1, mode: 'all', selected: 'none' })
+    expectWidth(failures, 'default width', await railWidth(), 320, 0.1)
+    await js(`localStorage.setItem('switchboard.layout', JSON.stringify({paneWidth: 300, paneCollapsed: false}))`)
+    await configure({ layout: 2 })
+    expectWidth(failures, 'old saved width', await railWidth(), 300, 0.1)
+
+    const start = await grabRail()
+    await send('mouseMoved', 20, start.y)
+    await frames()
+    const allMin = await railWidth()
+    expectWidth(failures, 'mid-drag saved width', (await savedLayout()).paneWidth, 300, 0)
+    await release()
+    expectWidth(failures, 'saved All minimum', (await savedLayout()).paneWidth, allMin)
+    await checkMinimum(failures, 'All')
+    await checkNarrowRowMenus(failures)
+
+    // Leave a little room above All's minimum. Folders will temporarily need more.
+    const allGrab = await grabRail()
+    await send('mouseMoved', allGrab.x + 8, allGrab.y)
+    await release()
+    const chosen = (await savedLayout()).paneWidth
+    expectWidth(failures, 'chosen All width', chosen, allMin + 8)
+    const switchMode = (name) => clickControl('.sb-rail-mode [role="radio"]', name)
+    await switchMode('Folders')
+    const foldersMin = await checkMinimum(failures, 'Folders')
+    if (foldersMin <= chosen) failures.push(`Folders ${foldersMin}px did not grow above All ${chosen}px`)
+    await grabRail()
+    await release()
+    expectWidth(failures, 'click at forced minimum preserves choice', (await savedLayout()).paneWidth, chosen, 0)
+    const stalled = await grabRail()
+    await send('mouseMoved', 20, stalled.y)
+    await release()
+    expectWidth(failures, 'inward drag at forced minimum preserves choice', (await savedLayout()).paneWidth, chosen, 0)
+    // Drag away and return to exactly where the press began.
+    const noOp = await grabRail()
+    await send('mouseMoved', noOp.x + 30, noOp.y)
+    await frames()
+    await send('mouseMoved', noOp.x, noOp.y)
+    await release()
+    expectWidth(failures, 'round-trip drag preserves choice', (await savedLayout()).paneWidth, chosen, 0)
+    await clickControl('#toggle-rail')
+    await configure({ layout: 3 })
+    if (await controlRect('.sb-rail')) failures.push('the remounted rail should still be hidden')
+    await clickControl('#toggle-rail')
+    expectWidth(failures, 'reopened Folders width', await railWidth(), foldersMin, 0.1)
+    await switchMode('All')
+    expectWidth(failures, 'restored All width', await railWidth(), chosen, 0.1)
+
+    await switchMode('Folders')
+    const forced = await grabRail()
+    await send('mouseMoved', forced.x + 12, forced.y)
+    await frames()
+    expectWidth(failures, 'outward drag starts at visible edge', await railWidth(), foldersMin + 12)
+    expectWidth(failures, 'temporary expansion while dragging', (await savedLayout()).paneWidth, chosen, 0)
+    await release()
+    expectWidth(failures, 'saved outward drag', (await savedLayout()).paneWidth, foldersMin + 12)
+
+    // Release farther left than the last move. Save the reached Folders edge even in All.
+    const inward = await grabRail()
+    await send('mouseMoved', inward.x - 3, inward.y)
+    await send('mouseReleased', 20, inward.y)
+    pointer.down = false
+    await frames()
+    const reached = (await savedLayout()).paneWidth
+    expectWidth(failures, 'overshoot saved Folders minimum', reached, foldersMin)
+    // Overshoot it again. The final state may be identical; the inline drag width must still clear.
+    const again = await grabRail()
+    await send('mouseMoved', 20, again.y)
+    await release()
+    await switchMode('All')
+    expectWidth(failures, 'explicit Folders edge retained in All', await railWidth(), reached, 0.1)
+    await configure({ layout: 4 })
+    expectWidth(failures, 'reloaded explicit width', await railWidth(), reached, 0.1)
+
+    const max = await grabRail()
+    await send('mouseMoved', 620, max.y)
+    await frames()
+    expectWidth(failures, 'drag maximum', await railWidth(), 480, 0.1)
+    await release()
+    expectWidth(failures, 'saved maximum', (await savedLayout()).paneWidth, 480, 0.02)
+    const handle = await controlRect('[aria-label="Resize pane"]')
+    const center = middle(handle)
+    await press(center.x, center.y)
+    await release()
+    await send('mousePressed', center.x, center.y, { clickCount: 2 })
+    await send('mouseReleased', center.x, center.y, { clickCount: 2 })
+    await frames()
+    expectWidth(failures, 'double-click reset', await railWidth(), 320, 0.1)
+    expectWidth(failures, 'saved reset', (await savedLayout()).paneWidth, 320, 0)
+
+    await configure({ layout: 5, detached: true })
+    if (await controlRect('.sb-rail')) failures.push('detached rail should start hidden')
+    await clickControl('#toggle-rail')
+    const detached = await grabRail()
+    await send('mouseMoved', detached.x + 40, detached.y)
+    await release()
+    expectWidth(failures, 'detached drag', await railWidth(), 360)
+    expectWidth(failures, 'primary choice after detached drag', (await savedLayout()).paneWidth, 320, 0)
+    record('15-head-fit', failures, { allMin, chosen, foldersMin, reached })
+  } finally {
+    await release()
+    await js('window.reset()')
+    win.setContentSize(...original)
+    await frames()
+  }
 }
 
 // The Escape that closes a rail menu — the filter's or a row's — is that menu's alone. App listens for

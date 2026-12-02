@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import Sidebar from '@renderer/components/Sidebar'
+import RailResizeHandle from '@renderer/components/RailResizeHandle'
 import TooltipLayer from '@renderer/components/TooltipLayer'
+import { useLayout } from '@renderer/lib/useLayout'
 import { buildSidebar, dropNeighborsMany, folderRankSpace, rankSpace, visibleRows } from '@renderer/lib/sidebarModel'
 import { dropWrites, spreadWrites } from '@renderer/lib/rowRank'
 import { moveBetween, moveManyBetween } from '@renderer/lib/reorder'
@@ -114,6 +116,22 @@ const DEFAULTS = {
 }
 const noop = () => {}
 
+// Mounted only by the width check. A new key reopens the layout from localStorage.
+function ResizableRail({ railRef, detached, children }) {
+  const { paneWidth, paneCollapsed, togglePane, resetPane, setPaneWidth } = useLayout({
+    collapseRail: detached, persist: !detached
+  })
+  return (
+    <div id="rail-layout-host" className="sb-body" style={{ '--pane-w': `${paneWidth}px` }}>
+      {!paneCollapsed && <>
+        {children}
+        <RailResizeHandle railRef={railRef} onResizeEnd={setPaneWidth} onReset={resetPane} />
+      </>}
+      <button id="toggle-rail" onClick={togglePane}>Toggle rail</button>
+    </div>
+  )
+}
+
 function Fixture() {
   const [cfg, setCfg] = useState(DEFAULTS)
   const [pins, setPins] = useState(initialPins)
@@ -129,6 +147,7 @@ function Fixture() {
   const picksRef = useRef(picks)
   picksRef.current = picks
   const searchRef = useRef(null)
+  const railRef = useRef(null)
 
   const search = useMemo(() => {
     const q = cfg.query.trim().toLowerCase()
@@ -277,15 +296,16 @@ function Fixture() {
     window.groupCalls.push({ action, ids })
   }
 
-  return (
-    <div id="rail-host">
+  const content = (
+    <>
       <Sidebar
+        railRef={railRef}
         model={model} mode={cfg.mode} onModeChange={(mode) => setCfg((p) => ({ ...p, mode }))} density={cfg.density}
         onNeedsYou={noop} onSetAllCollapsed={noop} loading={false} openElsewhere={new Set()}
         selectedSessionId={cfg.selected} onJump={select} onSelect={select} onTogglePin={noop}
         picked={picks.ids} onPick={pick} onGroupCommand={onGroupCommand}
         onOpenToSide={noop} onOpenInNewWindow={noop} placementFor={() => ({ side: 'right', hasTabHere: false })}
-        filter={filter} onFilterChange={noop} onSetConversationHidden={noop} onSetFolderHidden={noop}
+        filter={filter} onFilterChange={(next) => setCfg((p) => ({ ...p, filter: [...next] }))} onSetConversationHidden={noop} onSetFolderHidden={noop}
         query={cfg.query} onQueryChange={(query) => setCfg((p) => ({ ...p, query }))} searchRef={searchRef}
         searchOpen={cfg.searchOpen} onSearchToggle={() => setCfg((p) => ({ ...p, searchOpen: !p.searchOpen, query: '' }))}
         searching={search !== null}
@@ -299,8 +319,11 @@ function Fixture() {
         onDropRow={onDropRow} onDropRows={onDropRows} onDropFolder={onDropFolder} reorderTick={reorderTick}
       />
       {cfg.tips && <TooltipLayer />}
-    </div>
+    </>
   )
+  return cfg.layout ? (
+    <ResizableRail key={cfg.layout} railRef={railRef} detached={cfg.detached}>{content}</ResizableRail>
+  ) : <div id="rail-host">{content}</div>
 }
 
 // A fixed-height column, so the rail body overflows and scrolls. The rail needs flex:1 / min-height:0
@@ -311,6 +334,8 @@ style.textContent = `
   #rail-host { position: absolute; left: 24px; top: 20px; width: 300px; height: 560px; display: flex;
     flex-direction: column; --pane-w: 300px; outline: 1px solid var(--rule-strong); }
   #rail-host > .sb-rail { flex: 1; min-height: 0; }
+  #rail-layout-host { position: absolute; left: 0; right: 0; top: 20px; height: 560px; }
+  #toggle-rail { position: absolute; right: 4px; top: 0; }
 `
 document.head.appendChild(style)
 document.documentElement.dataset.theme = 'light'
