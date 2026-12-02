@@ -1472,8 +1472,58 @@ async function grabRail() {
   return start
 }
 
+// Starting at native zoom 0, CSS and window coordinates agree. Keep the physical mouse point fixed
+// across zoom: its clientX changes even though the divider hasn't traveled since the zoom.
+async function checkZoomDuringRailDrag(failures, dx) {
+  const before = (await savedLayout()).paneWidth
+  const expected = before + dx
+  const gesture = dx ? 'dragged' : 'stationary'
+  const center = middle(await controlRect('[aria-label="Resize pane"]'))
+  let x = Math.round(center.x)
+  const y = Math.round(center.y)
+  const origin = win.getContentBounds()
+  const mouse = (type) => win.webContents.sendInputEvent({
+    type, x, y, globalX: origin.x + x, globalY: origin.y + y, button: 'left', clickCount: 1
+  })
+  mouse('mouseMove')
+  await frames()
+  mouse('mouseDown')
+  await frames()
+  try {
+    if (!await js(`document.body.classList.contains('sb-resizing')`)) throw new Error('zoom probe did not grab the divider')
+    if (dx) {
+      x += dx
+      mouse('mouseMove')
+      await frames()
+      expectWidth(failures, 'visible drag before zoom', await railWidth(), expected, 0.1)
+    }
+    win.webContents.setZoomLevel(-1)
+    await settle()
+    mouse('mouseMove')
+    await frames()
+    const moved = await js('window.lastPointer')
+    if (moved.type !== 'pointermove' || Math.abs(moved.x - x) < 1) throw new Error('zoom probe saw no move at the new scale')
+    expectWidth(failures, `${gesture} move after zoom`, await railWidth(), expected, 0.1)
+  } finally {
+    mouse('mouseUp')
+    await frames()
+    win.webContents.setZoomLevel(0)
+    await settle()
+    await calibrate()
+  }
+  if (await js(`document.body.classList.contains('sb-resizing')`)) throw new Error('zoom probe did not release the divider')
+  expectWidth(failures, `${gesture} release after zoom`, (await savedLayout()).paneWidth, expected, dx ? 0.1 : 0)
+}
+
 const railWidth = async () => (await controlRect('.sb-rail'))?.width
 const savedLayout = () => js("JSON.parse(localStorage.getItem('switchboard.layout'))")
+const focusOtherMode = () => js(`document.querySelector('.sb-rail-mode [aria-checked="false"]').focus()`)
+async function pressSpace() {
+  for (const type of ['keyDown', 'keyUp']) {
+    await dbg.sendCommand('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 })
+  }
+  await frames()
+}
 
 function expectWidth(failures, name, actual, expected, tolerance = 1) {
   if (!Number.isFinite(actual) || Math.abs(actual - expected) > tolerance) {
@@ -1536,6 +1586,26 @@ async function checkMinimum(failures, mode) {
   await clickControl(criterion, 'Live')
   if (!await js(`!!document.querySelector('.sb-rail-filter-btn.active')`)) failures.push(`${mode}: Live did not select`)
   expectWidth(failures, `${mode} with Live selected`, await railWidth(), width, 0.1)
+  // A keyboard change doesn't trigger the filter menu's outside-pointer dismissal.
+  await focusOtherMode()
+  await pressSpace()
+  if (await controlRect('.sb-filter-menu')) failures.push(`${mode}: keyboard mode change left Filter open`)
+  const focusedMode = await js(`document.activeElement.closest('.sb-rail-mode [aria-checked="true"]')?.textContent`)
+  if (focusedMode !== (mode === 'All' ? 'Folders' : 'All')) failures.push(`${mode}: grouping lost keyboard focus`)
+  if (!await js(`!!document.querySelector('.sb-rail-filter-btn.active')`)) failures.push(`${mode}: grouping cleared Live`)
+  // A grouping change from another window can arrive while this window's Filter has focus.
+  const filterFocused = () => js(`document.activeElement.matches('.sb-rail-filter-btn')`)
+  await js(`document.querySelector('.sb-rail-filter-btn').focus()`)
+  await configure({ mode: mode.toLowerCase() })
+  if (!await filterFocused()) failures.push(`${mode}: external grouping change blurred closed Filter`)
+  await clickControl('.sb-rail-filter-btn')
+  await js(`document.querySelector('.sb-filter-menu [aria-checked="true"]').focus()`)
+  await configure({ mode: mode === 'All' ? 'folders' : 'all' })
+  if (await controlRect('.sb-filter-menu') || !await filterFocused()) {
+    failures.push(`${mode}: external grouping change should close the menu and return item focus to Filter`)
+  }
+  await clickControl('.sb-rail-mode [role="radio"]', mode)
+  await clickControl('.sb-rail-filter-btn')
   await clickControl('.sb-filter-menu [role="menuitem"]', 'Clear filters')
   return width
 }
@@ -1575,6 +1645,17 @@ CHECKS['15-head-fit'] = async () => {
     await js(`localStorage.removeItem('switchboard.layout')`)
     await reset({ layout: 1, mode: 'all', selected: 'none' })
     expectWidth(failures, 'default width', await railWidth(), 320, 0.1)
+    if (ctx.zoom === 0 && ctx.theme === 'light') {
+      await checkZoomDuringRailDrag(failures, 0)
+      await checkZoomDuringRailDrag(failures, 40)
+    }
+    await js(`localStorage.setItem('switchboard.layout', JSON.stringify({railWidth: 270, paneCollapsed: true}))`)
+    await configure({ layout: 'legacy' })
+    const legacy = await savedLayout()
+    expectWidth(failures, 'legacy layout saved fallback', legacy.paneWidth, 320, 0)
+    if (legacy.paneCollapsed !== true || await controlRect('.sb-rail')) failures.push('legacy layout lost its collapsed state')
+    await clickControl('#toggle-rail')
+    expectWidth(failures, 'legacy layout revealed width', await railWidth(), 320, 0.1)
     await js(`localStorage.setItem('switchboard.layout', JSON.stringify({paneWidth: 300, paneCollapsed: false}))`)
     await configure({ layout: 2 })
     expectWidth(failures, 'old saved width', await railWidth(), 300, 0.1)
@@ -1613,7 +1694,14 @@ CHECKS['15-head-fit'] = async () => {
     await send('mouseMoved', noOp.x, noOp.y)
     await release()
     expectWidth(failures, 'round-trip drag preserves choice', (await savedLayout()).paneWidth, chosen, 0)
-    await clickControl('#toggle-rail')
+    // Hide the rail during a drag, as ⌘B can. Mouseup still reaches the divider's window listener.
+    const hiding = await grabRail()
+    await send('mouseMoved', hiding.x + 20, hiding.y)
+    await frames()
+    await js("document.getElementById('toggle-rail').click()")
+    if (await controlRect('.sb-rail')) throw new Error('harness: rail still mounted before release')
+    await release()
+    expectWidth(failures, 'release after rail hides preserves choice', (await savedLayout()).paneWidth, chosen, 0)
     await configure({ layout: 3 })
     if (await controlRect('.sb-rail')) failures.push('the remounted rail should still be hidden')
     await clickControl('#toggle-rail')
@@ -1621,7 +1709,23 @@ CHECKS['15-head-fit'] = async () => {
     await switchMode('All')
     expectWidth(failures, 'restored All width', await railWidth(), chosen, 0.1)
 
-    await switchMode('Folders')
+    // The divider keeps focus on the grouping control. Space can change the toolbar while the press is held.
+    const switchDuringPress = async (name, expected, dx, dy = 0) => {
+      await focusOtherMode()
+      const grab = await grabRail()
+      await pressSpace()
+      expectWidth(failures, `${name}: visible after mode change`, await railWidth(), expected, 0.1)
+      if (dx || dy) {
+        await send('mouseMoved', grab.x + dx, grab.y + dy)
+        await frames()
+        expectWidth(failures, `${name}: width before release`, await railWidth(), expected, 0.1)
+      }
+      await release()
+      expectWidth(failures, `${name}: saved choice`, (await savedLayout()).paneWidth, chosen, 0)
+    }
+    await switchDuringPress('stationary release after expansion', foldersMin, 0)
+    await switchDuringPress('vertical move after contraction', chosen, 0, 12)
+    await switchDuringPress('one-pixel inward release after expansion', foldersMin, -1)
     const forced = await grabRail()
     await send('mouseMoved', forced.x + 12, forced.y)
     await frames()
@@ -1630,10 +1734,10 @@ CHECKS['15-head-fit'] = async () => {
     await release()
     expectWidth(failures, 'saved outward drag', (await savedLayout()).paneWidth, foldersMin + 12)
 
-    // Release farther left than the last move. Save the reached Folders edge even in All.
+    // Release beyond the window's left edge, farther than the last move. Save the reached Folders edge even in All.
     const inward = await grabRail()
     await send('mouseMoved', inward.x - 3, inward.y)
-    await send('mouseReleased', 20, inward.y)
+    await send('mouseReleased', -40, inward.y)
     pointer.down = false
     await frames()
     const reached = (await savedLayout()).paneWidth
@@ -1663,14 +1767,24 @@ CHECKS['15-head-fit'] = async () => {
     expectWidth(failures, 'double-click reset', await railWidth(), 320, 0.1)
     expectWidth(failures, 'saved reset', (await savedLayout()).paneWidth, 320, 0)
 
+    const primary = { paneWidth: 349, paneCollapsed: false }
+    await js(`localStorage.setItem('switchboard.layout', JSON.stringify(${JSON.stringify(primary)}))`)
+    const expectPrimary = async (when) => {
+      const saved = await savedLayout()
+      if (saved?.paneWidth !== primary.paneWidth || saved.paneCollapsed !== primary.paneCollapsed) {
+        failures.push(`${when}: primary layout changed to ${JSON.stringify(saved)}`)
+      }
+    }
     await configure({ layout: 5, detached: true })
     if (await controlRect('.sb-rail')) failures.push('detached rail should start hidden')
+    await expectPrimary('detached mount')
     await clickControl('#toggle-rail')
+    expectWidth(failures, 'detached inherited width', await railWidth(), primary.paneWidth, 0.1)
     const detached = await grabRail()
     await send('mouseMoved', detached.x + 40, detached.y)
     await release()
-    expectWidth(failures, 'detached drag', await railWidth(), 360)
-    expectWidth(failures, 'primary choice after detached drag', (await savedLayout()).paneWidth, 320, 0)
+    expectWidth(failures, 'detached drag', await railWidth(), primary.paneWidth + 40)
+    await expectPrimary('detached drag')
     record('15-head-fit', failures, { allMin, chosen, foldersMin, reached })
   } finally {
     await release()

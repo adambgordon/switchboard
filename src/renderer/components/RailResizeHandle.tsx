@@ -21,17 +21,17 @@ export default function RailResizeHandle({ railRef, onResizeEnd, onReset }: Prop
       onResize={(dx) => {
         if (!drag.current) return
         const { rail, startWidth } = drag.current
-        rail.style.width = `${Math.max(0, Math.min(PANE_LIMITS.max, startWidth + dx))}px`
+        rail.style.width = dx === 0 ? '' : `${Math.max(0, Math.min(PANE_LIMITS.max, startWidth + dx))}px`
       }}
-      onResizeEnd={(dx) => {
+      onResizeEnd={() => {
         if (!drag.current) return
-        const { rail, startWidth } = drag.current
+        const { rail } = drag.current
         drag.current = null
         const reached = rail.getBoundingClientRect().width
         rail.style.removeProperty('width')
-        // The toolbar can already be holding the rail above the saved width. A drag that leaves the
-        // divider where it started keeps that preference for when the toolbar gets smaller again.
-        if (rail === railRef.current && dx !== 0 && reached !== startWidth) onResizeEnd(reached)
+        // The toolbar can change during the press. Commit only a movement that changes the width
+        // the current toolbar and saved preference would otherwise give this rail.
+        if (reached !== rail.getBoundingClientRect().width) onResizeEnd(reached)
       }}
       onReset={onReset}
     />
