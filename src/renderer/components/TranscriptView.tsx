@@ -95,11 +95,43 @@ const GROW_TRIGGER_PX = 1500
 // Most loads land well inside this, and a skeleton shown for a frame or two reads as a flicker; the
 // pane stays blank until a load has visibly taken a while.
 const SKELETON_DELAY_MS = 150
-// The blocks a reading position is anchored to across a width change. Each rewraps as a unit, so a point inside
-// one stays meaningful. An edge in the gap between blocks anchors to the next block within ANCHOR_REACH_PX
+// The blocks a reading position is anchored to across a width change. An edge in the gap between
+// blocks anchors to the next block within ANCHOR_REACH_PX
 // below it, and only then to the whole message, which rewraps too much to hold a position precisely.
 const ANCHOR_BLOCKS = 'p, li, pre, tr, h1, h2, h3, h4, h5, h6, blockquote, .tool-run, .message-meta, .block-chip'
 const ANCHOR_REACH_PX = 64
+
+interface TextAnchor {
+  range: Range
+  offset: number
+}
+
+/** Short and long source lines in one fence reflow by different amounts. Hold the text at the
+ *  left edge of the visible row, including when that row starts partway through a source line. */
+function wrappedCodeAnchor(block: Element, rect: DOMRect, edge: number): TextAnchor | null {
+  if (!block.classList.contains('md-pre')) return null
+  const style = getComputedStyle(block)
+  if (style.whiteSpace !== 'pre-wrap') return null
+  const contentTop = rect.top + block.clientTop + parseFloat(style.paddingTop)
+  const contentBottom = rect.top + block.clientTop + block.clientHeight - parseFloat(style.paddingBottom)
+  if (edge < contentTop || edge >= contentBottom) return null
+  const x = rect.left + block.clientLeft + parseFloat(style.paddingLeft) + 1
+  const y = edge + 1
+  const caret = document.caretPositionFromPoint(x, y)
+  if (!caret || !(caret.offsetNode instanceof Text) || !block.contains(caret.offsetNode)) return null
+
+  // A collapsed caret at a soft break can measure at the end of the preceding row. Measure the
+  // character in the hit text node and accept it only if its glyph is on the probed row.
+  const node = caret.offsetNode
+  if (!node.length) return null
+  const from = Math.min(caret.offset, node.length - 1)
+  const range = document.createRange()
+  range.setStart(node, from)
+  range.setEnd(node, from + 1)
+  const glyph = range.getBoundingClientRect()
+  if (!glyph.height || Math.abs(y - (glyph.top + glyph.height / 2)) > parseFloat(style.lineHeight) / 2 + 1) return null
+  return { range, offset: edge - glyph.top }
+}
 
 function LoadingState(): ReactNode {
   const [shown, setShown] = useState(false)
@@ -151,13 +183,13 @@ export default function TranscriptView({
   const refreshScrollRef = useRef<{ scrollTop: number; pinned: boolean } | null>(null)
   // The reading position held through a width change, which rewraps everything above it. Browser scroll
   // anchoring is off (see transcript.css), so it is recorded after each scroll and restored by the width
-  // observer below. `anchorWriteRef` is the scrollTop that observer last wrote: the scroll event that write
-  // causes must not re-record. Re-recording after each restore carries that restore's error into the next, so
+  // observer below. `anchorWriteRef` records a pending scroll from a width clamp or the observer's own
+  // write. Re-recording after each restore carries that restore's error into the next, so
   // a long drag creeps; the anchor stays the one the reader set until they scroll again.
   // `observedWidthRef` is the width that observer last handled. A zoom step rescales scrollTop and fires a
   // scroll event of the browser's own, and animation callbacks run before resize observers, so a recording can
   // see a width the observer has not restored for yet; it is skipped then, or it would record the drifted position.
-  const anchorRef = useRef<({ el: Element } & AnchorPoint) | null>(null)
+  const anchorRef = useRef<({ el: Element; text: TextAnchor | null } & AnchorPoint) | null>(null)
   const anchorRafRef = useRef<number | null>(null)
   const anchorWriteRef = useRef<number | null>(null)
   const observedWidthRef = useRef<number | null>(null)
@@ -312,19 +344,33 @@ export default function TranscriptView({
       const view = el.getBoundingClientRect()
       const column = contentRef.current?.getBoundingClientRect() ?? view
       const x = column.left + column.width / 2
-      let block: Element | null = null
-      let inside = false
-      for (let dy = 1; !block && dy <= ANCHOR_REACH_PX; dy += 8) {
-        const hit = document.elementFromPoint(x, view.top + dy)
-        if (hit && el.contains(hit)) {
+      const hitAt = (left: number, dy: number): Element | null => {
+        const hit = document.elementFromPoint(left, view.top + dy)
+        return hit && el.contains(hit) ? hit : null
+      }
+      const edge = hitAt(x, 1)
+      let block = edge?.closest(ANCHOR_BLOCKS) ?? null
+      const container = block ?? edge?.closest('article')
+      let text: TextAnchor | null = null
+      // An indented fence can be entirely past the center. Prefer its visible row to a block
+      // below it, even when only the final line of the fence remains at the reading edge.
+      if (container?.matches('li, blockquote, article')) {
+        const right = Math.min(container.getBoundingClientRect().right, view.right) - 1
+        const fence = hitAt(right, 1)?.closest('.md-pre')
+        if (fence && container.contains(fence)) {
+          text = wrappedCodeAnchor(fence, fence.getBoundingClientRect(), view.top)
+          if (text) block = fence
+        }
+      }
+      let inside = !!edge
+      for (let dy = 9; !block && dy <= ANCHOR_REACH_PX; dy += 8) {
+        const hit = hitAt(x, dy)
+        if (hit) {
           inside = true
           block = hit.closest(ANCHOR_BLOCKS)
         }
       }
-      if (!block) {
-        const hit = document.elementFromPoint(x, view.top + 1)
-        block = hit && el.contains(hit) ? hit.closest('article') : null
-      }
+      block ??= container ?? null
       // Nothing of the transcript under any probe: it is covered or not hit-testable (a pane divider drag turns off
       // the panes' pointer events), which says nothing about where the reader is. Keep the position already held.
       if (!inside) return
@@ -333,7 +379,8 @@ export default function TranscriptView({
         return
       }
       const rect = block.getBoundingClientRect()
-      anchorRef.current = { el: block, ...anchorPoint(rect.top, rect.height, view.top) }
+      text ??= wrappedCodeAnchor(block, rect, view.top)
+      anchorRef.current = { el: block, ...anchorPoint(rect.top, rect.height, view.top), text }
     })
   }, [])
 
@@ -347,7 +394,12 @@ export default function TranscriptView({
     if (refreshScrollRef.current) return
     const restored = anchorWriteRef.current
     anchorWriteRef.current = null
-    if (restored === null || Math.abs(top - restored) >= 1) scheduleAnchor()
+    // Reflow can clamp scrollTop before the width observer runs, then the observer writes the
+    // anchored position. Neither scroll expresses a change in the reader's bottom-pin preference.
+    const handledWidth = observedWidthRef.current
+    const readerScroll = (handledWidth === null || el.clientWidth === handledWidth)
+      && (restored === null || Math.abs(top - restored) >= 1)
+    if (readerScroll) scheduleAnchor()
     if (nearBottomRef.current) {
       // Pinned to the bottom. A gap to the bottom can open for two very different reasons:
       //  • the user scrolled UP — scrollTop DECREASES — which releases the pin; vs
@@ -356,14 +408,15 @@ export default function TranscriptView({
       // Mistaking the latter for the former lets a single >NEAR_BOTTOM_PX post-pin height settle
       // latch near=false and strand the view mid-history. So only an actual
       // decrease releases the pin; an unchanged scrollTop with a gap means re-assert the bottom.
-      if (top < prev - 0.5) {
+      if (readerScroll && top < prev - 0.5) {
         nearBottomRef.current = false
       } else if (dist >= NEAR_BOTTOM_PX) {
         el.scrollTop = el.scrollHeight
         lastTopRef.current = el.scrollTop
       }
-    } else if (dist < NEAR_BOTTOM_PX) {
-      // Scrolled back down into the bottom band → resume sticking to the latest.
+    } else if (readerScroll && dist < NEAR_BOTTOM_PX && (top > prev || dist < 1)) {
+      // Resume on downward motion in the band or a clamp to the actual bottom, e.g. when the pane
+      // grows taller. An upward wheel that still leaves a gap keeps the reader's place.
       nearBottomRef.current = true
     }
     // Reverse infinite-scroll: mount the next-older chunk as the user nears the top. Gated to AFTER
@@ -693,12 +746,27 @@ export default function TranscriptView({
     const ro = new ResizeObserver(() => {
       if (el.clientWidth === observedWidthRef.current) return
       observedWidthRef.current = el.clientWidth
+      const top = el.scrollTop
+      // Chromium may have clamped to the new bottom before delivering its scroll event. That
+      // event still belongs to the resize when the anchor already sits within half a pixel.
+      if (top < lastTopRef.current && el.scrollHeight - el.clientHeight - top < 1) {
+        anchorWriteRef.current = top
+        lastTopRef.current = top
+      }
+      if (nearBottomRef.current) return
       const anchor = anchorRef.current
-      if (!anchor || nearBottomRef.current || refreshScrollRef.current || !anchor.el.isConnected) return
-      const rect = anchor.el.getBoundingClientRect()
-      const next = anchoredScrollTop(el.scrollTop, rect.top, rect.height, el.getBoundingClientRect().top, anchor)
-      if (Math.abs(next - el.scrollTop) < 0.5) return
+      if (!anchor || refreshScrollRef.current || !anchor.el.isConnected) return
+      const viewTop = el.getBoundingClientRect().top
+      // Removing or replacing the anchored text collapses the live Range. Its block can still
+      // supply the geometric anchor, as it does for a reading edge in the padding.
+      const text = anchor.text
+      const glyph = text && !text.range.collapsed ? text.range.getBoundingClientRect() : null
+      const rect = glyph?.height ? glyph : anchor.el.getBoundingClientRect()
+      const next = text && glyph?.height ? top + rect.top + text.offset - viewTop
+        : anchoredScrollTop(top, rect.top, rect.height, viewTop, anchor)
+      if (Math.abs(next - top) < 0.5) return
       el.scrollTop = next
+      if (el.scrollTop === top) return
       anchorWriteRef.current = el.scrollTop
       lastTopRef.current = el.scrollTop
       measureEdges(el)

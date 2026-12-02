@@ -8,11 +8,16 @@ const results = [], failures = []
 let win
 const js = code => win.webContents.executeJavaScript(code)
 const call = (name, ...args) => js(`window.${name}(${args.map(arg => JSON.stringify(arg)).join(',')})`)
-function check(name, actual, expected) {
-  results.push({ name, actual, expected })
-  if (actual !== expected) failures.push({ name, actual, expected })
+function check(name, actual, expected, details) {
+  const result = { name, actual, expected, details }
+  results.push(result)
+  if (actual !== expected) failures.push(result)
 }
-const settle = () => js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+const settle = (frames = 2) => js(`new Promise(resolve => {
+  let remaining = ${frames}
+  const frame = () => --remaining ? requestAnimationFrame(frame) : resolve()
+  requestAnimationFrame(frame)
+})`)
 async function expectRange(name, start, end, expected, reverse = false) {
   const result = await call('copyRange', start, end, reverse)
   check(name, result.text, expected)
@@ -48,9 +53,203 @@ async function expectUnselectable(prefix, selectors) {
 const message = (uuid, blocks, role = 'assistant', userKind) => ({ uuid, blocks, role, userKind, timestamp: null, isSidechain: false })
 const text = value => ({ kind: 'text', text: value })
 
+async function checkFenceWrapping(prefix, theme, agent) {
+  const firstLine = '  one  two\tthree'
+  const word = 'sunflowers'
+  const payload = firstLine + '\n\nThe garden path leads past ' + word + '.  See https://example.org/' + 'x'.repeat(160) + '  for details.'
+  const measure = () => call('fenceLayouts', firstLine.length, payload.indexOf(word), word.length)
+  const wrap = ['MaRkDoWn', 'MD', 'text', 'tXt', 'PlainText', '', 'indented']
+  const tags = [...wrap, 'python', 'markdown-template', 'text/plain']
+  const source = tags.map(tag => tag === 'indented'
+    ? payload.split('\n').map(line => '    ' + line).join('\n')
+    : '```' + tag + '\n' + payload + '\n```').join('\n\n')
+  await call('mountCopy', { source, theme, agent, size: 360 })
+  await js('document.fonts.ready.then(() => true)')
+  const narrowLayouts = await measure()
+  for (const mode of ['markdown', 'plain']) {
+    await call('copyMode', mode)
+    check(prefix + 'wrapped-fence/button/' + mode, await call('copyButton', 'Copy code'), payload)
+    await expectRange(prefix + 'wrapped-fence/selection/' + mode,
+      ['.md-pre', 1], ['.md-pre', payload.length - 2], payload.slice(1, -2))
+  }
+  await call('copyWidth', 760)
+  const wideLayouts = await measure()
+  // With wrapping off, some letters of the ordinary word fit before the narrow pane's edge.
+  const reference = narrowLayouts[tags.indexOf('python')]
+  check(prefix + 'fence-word-straddles-edge', reference.wordStraddlesEdge, true, reference)
+  for (const [i, tag] of tags.entries()) {
+    const narrow = narrowLayouts[i], wide = wideLayouts[i]
+    const reflows = narrow.lines > wide.lines && wide.lines > 3 && narrow.overflow === 0 && wide.overflow === 0
+    const scrolls = [narrow, wide].every(layout => layout.lines === 3 && ['auto', 'scroll'].includes(layout.overflowX))
+      && narrow.overflow > wide.overflow && wide.overflow > 0
+    check(prefix + 'fence-layout/' + (tag || 'bare'), wrap.includes(tag) ? reflows : scrolls, true, { narrow, wide })
+    // The short first line has the same indentation, repeated spaces and tab in either layout.
+    if (wrap.includes(tag)) {
+      check(prefix + 'fence-whitespace/' + (tag || 'bare'), narrow.firstLineWidth, reference.firstLineWidth)
+      check(prefix + 'fence-whole-word/' + (tag || 'bare'), narrow.wholeWordOnNextLine, true, narrow)
+    }
+  }
+}
+
+async function checkFenceReadingPosition(prefix, theme, agent) {
+  const readAt = async (offset, inset = 4) => {
+    await js(`document.querySelector('.transcript-scroll').scrollTop += window.fenceGlyphTop(${offset}) + ${inset}`)
+    await settle()
+    return call('fenceGlyphTop', offset)
+  }
+  const lines = Array.from({ length: 80 }, (_, i) => '# Line ' + i + (i < 32 || i % 2
+    ? '' : ' red green blue gold amber violet purple azure orange ochre indigo teal'))
+  for (const [name, tag, line, sizes] of [
+    ['short', '', 25, [760, 520, 360, 760]],
+    ['continuation', 'markdown', 48, [360, 520, 760, 360]],
+    ['nested-list', 'text', 25, [180, 360, 180]],
+    ['sidechain-list', 'text', 25, [224, 448, 224]]
+  ]) {
+    const fence = ['~~~' + tag, ...lines, '~~~']
+    let block = fence.join('\n')
+    if (name === 'nested-list') block = '- Chapter\n  - Entries\n\n' + fence.map(s => '    ' + s).join('\n')
+    if (name === 'sidechain-list') block = '- Steps\n\n' + fence.map(s => '  ' + s).join('\n')
+    const source = block + '\n\n' + 'After the fence.\n\n'.repeat(40)
+    const options = { source, theme, agent, sessionId: prefix + 'fence-reading/' + name }
+    if (name === 'sidechain-list') options.messages = [{ ...message('side', [text(source)]), isSidechain: true }]
+    await call('mountCopy', { ...options, size: sizes[0] })
+    await js("Promise.all(document.querySelector('article.message').getAnimations().map(animation => animation.finished)).then(() => true)")
+    await settle()
+    const start = lines.slice(0, line).join('\n').length + 1
+    // Locate the first glyph on the continuation by measuring this known source line in order.
+    const offset = name === 'continuation' ? await call('fenceContinuation', start, lines[line].length) : start
+    const before = await readAt(offset)
+    check(prefix + 'fence-reading/' + name + '/at-edge', Math.abs(before + 4) <= 1, true, { before, offset })
+    for (const size of sizes.slice(1)) {
+      await call('copyWidth', size)
+      await settle()
+      const after = await call('fenceGlyphTop', offset)
+      check(prefix + 'fence-reading/' + name + '/' + size, Math.abs(after - before) <= 1, true, { before, after, offset })
+    }
+    if (name === 'short') {
+      // A live rewrite of the same text node collapses its Range. A simultaneous resize must then
+      // restore the block fraction, even though Chromium still gives the collapsed Range a height.
+      const blockPosition = () => js(`(() => {
+        const rect = document.querySelector('.md-pre').getBoundingClientRect()
+        return { inset: document.querySelector('.transcript-scroll').getBoundingClientRect().top - rect.top, height: rect.height }
+      })()`)
+      const held = await blockPosition()
+      await call('mountCopy', { ...options, size: 360, source: source.replace('\n~~~\n', '\nOne more source line\n~~~\n') })
+      await settle()
+      const updated = await blockPosition()
+      check(prefix + 'fence-reading/live-rewrite', Math.abs(updated.inset - held.inset * updated.height / held.height) <= 1,
+        true, { held, updated })
+    }
+  }
+  // At the center of this narrow pane the list gutter gives way to a paragraph below. The
+  // one-line fence is already on the reading edge, off to the right of the gutter.
+  const shortList = '- ~~~\n  Hello\n  ~~~\n\n' + 'Following.\n\n'.repeat(50)
+  await call('mountCopy', { messages: [{ ...message('side', [text(shortList)]), isSidechain: true }], theme, agent, size: 236 })
+  // Let the opening bottom pin settle, then let the jump-to-top button leave the probe row.
+  await settle(8)
+  await js("document.querySelector('.transcript-scroll').scrollTop = 0")
+  await settle(4)
+  const first = await readAt(0, 6)
+  await call('copyWidth', 211)
+  await settle()
+  const narrowed = await call('fenceGlyphTop', 0)
+  check(prefix + 'fence-reading/short-list-before-paragraph', Math.abs(first + 6) <= 1 && Math.abs(narrowed - first) <= 1,
+    true, { first, narrowed })
+  // Widening brings this source line into the latest-message band without the reader scrolling there.
+  const tail = Array.from({ length: 140 }, (_, i) => 'Line ' + (i + 1) + ' red green blue gold amber violet purple azure orange ochre indigo teal')
+  const tailSource = 'Introductory paragraph.\n\n~~~\n' + tail.join('\n') + '\n~~~'
+  const offset = tail.slice(0, 104).join('\n').length + 1
+  const gap = () => js("(() => { const s = document.querySelector('.transcript-scroll'); return s.scrollHeight - s.clientHeight - s.scrollTop })()")
+  const resizeOnFrame = width => js(`new Promise(resolve => requestAnimationFrame(() => { window.copyWidth(${width}); resolve() }))`)
+  const startInBand = async () => {
+    await call('mountCopy', { source: tailSource, theme, agent, size: 360 })
+    await settle()
+    const before = await readAt(offset)
+    const clampedGap = await call('copyResizeWithScroll', 760)
+    await settle()
+    return { before, clampedGap, wideGap: await gap() }
+  }
+  const wheel = async deltaY => {
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 160, y: 300, deltaX: 0, deltaY })
+    await settle()
+  }
+  const { before, clampedGap, wideGap } = await startInBand()
+  check(prefix + 'fence-reading/clamp-scroll-before-restore', clampedGap, 0)
+  check(prefix + 'fence-reading/within-bottom-band', wideGap > 0 && wideGap < 120, true, { wideGap })
+  await call('copyWidth', 360)
+  await settle()
+  const returned = await call('fenceGlyphTop', offset)
+  check(prefix + 'fence-reading/bottom-band-roundtrip', Math.abs(returned - before) <= 1, true, { before, returned })
+  await wheel(10000)
+  check(prefix + 'fence-reading/wheel-to-bottom', await gap(), 0)
+  // The same clamp while genuinely pinned must keep following new content.
+  await call('copyResizeWithScroll', 760, message('new-tail', [text('Another paragraph.\n\n'.repeat(20))]))
+  await settle()
+  check(prefix + 'fence-reading/wheel-repins', await gap(), 0)
+  // Widening from an animation frame lets the observer see the clamp before the native scroll.
+  await call('copyWidth', 360)
+  await settle()
+  await resizeOnFrame(760)
+  await settle()
+  await call('copyAppend', message('later-tail', [text('A later paragraph.\n\n'.repeat(20))]))
+  await settle()
+  const pinnedGap = await gap()
+  check(prefix + 'fence-reading/pinned-observer-before-scroll', Math.abs(pinnedGap) < 1, true, { pinnedGap })
+  // Both small wheel moves stay inside the band. Only a move toward the bottom resumes following.
+  for (const delta of [-20, 20]) {
+    const { wideGap: startGap } = await startInBand()
+    await wheel(delta)
+    const wheelGap = await gap(), glyph = await call('fenceGlyphTop', offset)
+    await call('copyAppend', message('incoming', [text('A new paragraph.\n\n'.repeat(20))]))
+    await settle()
+    const endGap = await gap(), endGlyph = await call('fenceGlyphTop', offset)
+    const movedInBand = Math.abs(wheelGap - (startGap - delta)) < 1 && wheelGap > 0 && wheelGap < 120
+    const appendError = delta > 0 ? Math.abs(endGap) : Math.abs(endGlyph - glyph)
+    check(prefix + 'fence-reading/wheel-in-band/' + delta, movedInBand && appendError < 1, true, { startGap, wheelGap, endGap, glyph, endGlyph })
+  }
+  // Growing taller can clamp an unpinned reader to the true bottom without reflowing the text.
+  await call('mountCopy', { source: 'Ordinary paragraph.\n\n'.repeat(100), theme, agent })
+  await settle(8)
+  await wheel(-130)
+  const beforeGrow = await gap()
+  await call('copyHeight', 844)
+  await settle()
+  const grownGap = await gap()
+  await call('copyAppend', message('height-tail', [text('Appended paragraph.\n\n'.repeat(20))]))
+  await settle()
+  const afterAppend = await gap()
+  check(prefix + 'height-clamp-at-bottom-follows-append', Math.abs(beforeGrow - 130) < 1 && Math.abs(grownGap) < 1 && Math.abs(afterAppend) < 1,
+    true, { beforeGrow, grownGap, afterAppend })
+
+  // Calibrate a source glyph at the wide bottom. Read it in the narrow pane at the nearest
+  // device pixel just inside that limit, so the width restore needs no scrollTop write.
+  await call('mountCopy', { source: tailSource, theme, agent, size: 760 })
+  await call('copyHeight', 844)
+  await settle(8)
+  const mark = tail.slice(0, 99).join('\n').length + 1
+  const markY = () => call('fenceGlyphTop', mark)
+  const wideY = await markY()
+  await resizeOnFrame(360)
+  await settle()
+  const scale = await js('devicePixelRatio')
+  await wheel(Math.floor(((await markY()) - wideY) * scale) / scale)
+  const inside = (await markY()) - wideY
+  await resizeOnFrame(760)
+  await settle()
+  const clampGap = await gap(), restoredY = await markY()
+  await call('copyAppend', message('subpixel-tail', [text('Appended paragraph.\n\n'.repeat(20))]))
+  await settle()
+  const appendedY = await markY(), appendedGap = await gap()
+  check(prefix + 'fence-reading/subpixel-clamp-before-append',
+    inside > 0 && inside < 0.5 && Math.abs(clampGap) < 1 && Math.abs(restoredY - wideY) < 0.5 &&
+    Math.abs(appendedY - restoredY) < 1 && appendedGap > 120, true, { inside, clampGap, restoredY, appendedY, appendedGap })
+}
+
 async function run() {
   for (const theme of ['light', 'dark']) for (const agent of ['claude', 'codex']) {
     const prefix = theme + '/' + agent + '/'
+    await checkFenceWrapping(prefix, theme, agent)
+    await checkFenceReadingPosition(prefix, theme, agent)
     for (const [name, source, marked] of [
       ['bold', 'L **abc** R', 'L **abc** R'], ['italic', 'L *abc* R', 'L *abc* R'],
       ['strike', 'L ~~abc~~ R', 'L ~~abc~~ R'], ['code', 'L `abc` R', 'L `abc` R'],

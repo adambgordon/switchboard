@@ -261,18 +261,29 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
   border: 1px solid var(--rule);
   border-radius: var(--r-md);
   padding: var(--s3);
-  /* `scroll`, not `auto`, and the bottom padding gives the bar's strip back.
-     A horizontal bar CONSUMES height from inside the padding box, so with `auto` a block that scrolls
-     reads --s3 above its code and --s3 + bar below it — taller than its neighbors and visibly
-     bottom-heavy. Reserving the strip unconditionally makes every fenced block the same height, and
-     the strip is invisible when unused because the track is transparent. Chromium has no block-end
-     `scrollbar-gutter` (it is inline-axis only in horizontal writing mode), so this is the only way to
-     hold the space. Net inset stays --s3 on all four sides. */
+  /* A horizontal bar takes up space inside the padding box. Reserve its strip on scrolling
+     fences and subtract it from the bottom padding so the net inset stays --s3 even on short
+     lines. Chromium's scrollbar-gutter only reserves space on the inline axis. */
   overflow-x: scroll;
   padding-bottom: calc(var(--s3) - var(--bar-thin));
+  white-space: pre;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.55;
+}
+
+/* Match the original fence tag, since the caption normalizes language names. */
+.md-pre:is(
+  :not([data-copy-lang]),
+  [data-copy-lang='markdown' i],
+  [data-copy-lang='md' i],
+  [data-copy-lang='text' i],
+  [data-copy-lang='txt' i],
+  [data-copy-lang='plaintext' i]
+) {
+  white-space: pre-wrap;
+  overflow-x: auto;
+  padding-bottom: var(--s3);
 }
 
 /* No horizontal-only thumb override: every scroll surface in the app carries the one weight set by
@@ -288,7 +299,6 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
   margin: 0;
   font-size: inherit;
   color: var(--ink);
-  white-space: pre;
 }
 
 /* fenced-code language caption — a quiet caps label floating in the block's top-left gutter, mirroring

@@ -24,10 +24,10 @@ Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => {
 } } })
 const root = createRoot(document.getElementById('root'))
 const scrollStateRef = { current: new Map() }
-let serial = 0, transcript, markdown = true, width = 760, copyFault = null
+let serial = 0, transcript, markdown = true, width = 760, height = 700, copyFault = null
 window.copyFault = stage => { copyFault = stage }
 const render = () => flushSync(() => root.render(
-  <div style={{ width, height: 700, display: 'flex', background: 'var(--paper-pane)' }}>
+  <div style={{ width, height, background: 'var(--paper-pane)' }}>
     <TranscriptView transcript={transcript} loading={false} messageCount={transcript.messages.length}
       scrollStateRef={scrollStateRef} markdownCopy={markdown} />
   </div>
@@ -37,6 +37,7 @@ window.mountCopy = ({ source = '', blocks, messages, agent = 'claude', theme = '
   document.documentElement.dataset.theme = theme
   markdown = mode === 'markdown'
   width = size
+  height = 700
   // A given `sessionId` reopens that conversation, with its remembered reading position.
   transcript = { sessionId: sessionId ?? 'copy-fixture-' + serial++, agent, messages: messages ?? [{
     uuid: 'm', role: 'assistant', timestamp: null, isSidechain: false,
@@ -46,8 +47,19 @@ window.mountCopy = ({ source = '', blocks, messages, agent = 'claude', theme = '
 }
 window.copyMode = mode => { markdown = mode === 'markdown'; render() }
 window.copyWidth = size => { width = size; render() }
+window.copyHeight = size => { height = size; render() }
 // A live conversation's update: the same transcript with a message appended.
 window.copyAppend = message => { transcript = { ...transcript, messages: [...transcript.messages, message] }; render() }
+// Chromium can send the scroll caused by a layout clamp before it notifies resize observers.
+// Flush layout and deliver that ordering explicitly, including a live append in the same frame.
+window.copyResizeWithScroll = (size, append) => {
+  window.copyWidth(size)
+  const scroll = element('.transcript-scroll')
+  const gap = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop
+  scroll.dispatchEvent(new Event('scroll'))
+  if (append) window.copyAppend(append)
+  return gap
+}
 // A window drag: a new width most frames, set from an animation callback, so it lands before the transcript's
 // own callbacks for that frame and before its resize observer, as a native resize does. Every `idle`th frame
 // keeps its width, as frames of a real drag do when no resize event arrives in time.
@@ -83,6 +95,37 @@ function point(selector, offset, index = 0) {
   }
   throw new Error('Fixture offset out of bounds: ' + selector + ':' + offset)
 }
+function fenceBounds(from, to, index = 0) {
+  const range = document.createRange()
+  range.setStart(...point('.md-pre', from, index))
+  range.setEnd(...point('.md-pre', to, index))
+  return range.getBoundingClientRect()
+}
+window.fenceGlyphTop = offset => fenceBounds(offset, offset + 1).top - element('.transcript-scroll').getBoundingClientRect().top
+window.fenceContinuation = (start, length) => {
+  const top = fenceBounds(start, start + 1).top
+  for (let offset = start + 1; offset < start + length; offset++) {
+    if (fenceBounds(offset, offset + 1).top > top + 1) return offset
+  }
+  throw new Error('Expected a source line to wrap')
+}
+window.fenceLayouts = (firstLineLength, wordStart, wordLength) => Array.from(document.querySelectorAll('.md-pre'), (pre, index) => {
+  const bounds = (from, to) => fenceBounds(from, to, index)
+  const previous = bounds(wordStart - 2, wordStart - 1) // skip the space before the word
+  const first = bounds(wordStart, wordStart + 1)
+  const last = bounds(wordStart + wordLength - 1, wordStart + wordLength)
+  const style = getComputedStyle(pre)
+  const textHeight = pre.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+  const contentRight = pre.getBoundingClientRect().left + pre.clientLeft + pre.clientWidth - parseFloat(style.paddingRight)
+  return {
+    lines: Math.round(textHeight / parseFloat(style.lineHeight)),
+    overflow: pre.scrollWidth - pre.clientWidth,
+    overflowX: style.overflowX,
+    firstLineWidth: Math.round(bounds(0, firstLineLength).width),
+    wholeWordOnNextLine: first.top > previous.top && last.top === first.top,
+    wordStraddlesEdge: first.right <= contentRight && last.right > contentRight
+  }
+})
 function dispatch(range, reverse) {
   const selection = window.getSelection()
   selection.removeAllRanges()
