@@ -71,6 +71,7 @@
   "build": {
     "appId": "dev.adamgordon.switchboard",
     "productName": "Switchboard",
+    "afterPack": "scripts/package-notifications.cjs",
     "directories": {
       "output": "dist"
     },
