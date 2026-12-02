@@ -14,12 +14,14 @@ import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import type {
   ConversationMeta,
+  ConversationNotificationEvent,
   MessageRole,
   Transcript,
   TranscriptBlock,
   TranscriptMessage
 } from '../../shared/types'
 import { isConversationalMessage } from '../../shared/messageCount'
+import { claudeBlockingTool, claudeNotificationEvent } from './notificationEvent'
 
 /** Max characters for a cleaned title before we truncate. */
 const TITLE_MAX = 80
@@ -332,33 +334,12 @@ export async function parseTranscript(filePath: string): Promise<Transcript> {
   return { sessionId, agent: 'claude', cwd, title, messages }
 }
 
-/** Built-in tools that PARK the turn waiting for the user's reply (rather than just running). */
-const BLOCKING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode'])
 /**
  * Fragile by necessity: the original transcript has no structured turn-boundary for this handoff.
  * This persisted English informational prefix is the only on-disk signal that this file's turn
  * ended, so a wording change upstream must be reflected here.
  */
 const BACKGROUND_HANDOFF = 'Backgrounding after the current tool finishes'
-
-/**
- * Name of the LAST `tool_use` block in an assistant message's content, or null if it has
- * none. Blocking tools are emitted as a lone, terminal tool_use, so the last tool_use is
- * the one that decides whether the turn is parked on the user.
- */
-function lastToolUseName(message: unknown): string | null {
-  if (!message || typeof message !== 'object') return null
-  const content = (message as Record<string, unknown>).content
-  if (!Array.isArray(content)) return null
-  let name: string | null = null
-  for (const block of content) {
-    if (block && typeof block === 'object') {
-      const b = block as Record<string, unknown>
-      if (b.type === 'tool_use' && typeof b.name === 'string') name = b.name
-    }
-  }
-  return name
-}
 
 /**
  * `user`-type lines Claude Code writes that are NOT a conversational turn: slash-command
@@ -449,19 +430,22 @@ export function extractTurnState(text: string): {
   turnEndedAt: number | null
   lastActivityAt: number | null
   awaitingTool?: 'AskUserQuestion' | 'ExitPlanMode' | null
+  notificationEvent?: ConversationNotificationEvent
 } {
   let lastRole: 'user' | 'assistant' | null = null
   let lastAssistantStop: string | null = null
-  let lastAssistantBlockingTool: string | null = null
+  let lastAssistantBlockingTool: 'AskUserQuestion' | 'ExitPlanMode' | null = null
+  let notificationEvent: ConversationNotificationEvent | undefined
   let lastAssistantAt = 0
   let lastTurnDurationAt = 0
   let lastMessageAt = 0
 
-  for (const line of splitLines(text)) {
+  for (const [index, line] of splitLines(text).entries()) {
     const obj = parseLine(line)
     if (!obj || obj.isSidechain === true) continue
 
     if (obj.type === 'system') {
+      if (obj.subtype === 'compact_boundary') notificationEvent = undefined
       if (obj.subtype === 'turn_duration' && typeof obj.timestamp === 'string') {
         const t = Date.parse(obj.timestamp)
         if (!Number.isNaN(t)) lastTurnDurationAt = t
@@ -476,6 +460,7 @@ export function extractTurnState(text: string): {
         lastRole = 'assistant'
         lastAssistantStop = 'end_turn'
         lastAssistantBlockingTool = null
+        notificationEvent = undefined
         if (typeof obj.timestamp === 'string') {
           const t = Date.parse(obj.timestamp)
           if (!Number.isNaN(t)) lastAssistantAt = t
@@ -506,8 +491,12 @@ export function extractTurnState(text: string): {
         typeof (message as Record<string, unknown>).stop_reason === 'string'
           ? ((message as Record<string, unknown>).stop_reason as string)
           : null
-      const toolName = lastToolUseName(message)
-      lastAssistantBlockingTool = toolName && BLOCKING_TOOLS.has(toolName) ? toolName : null
+      const tool = claudeBlockingTool(message)
+      lastAssistantBlockingTool = tool?.name ?? null
+      const next = claudeNotificationEvent(obj, tool, at, index)
+      if (next?.sourceId !== notificationEvent?.sourceId || next?.kind !== notificationEvent?.kind) {
+        notificationEvent = next
+      }
       if (!Number.isNaN(at)) lastAssistantAt = at
     } else if (userKind === 'interrupted' || userKind === 'compact') {
       // Both END the turn, so model each as a terminal (ended) turn:
@@ -520,9 +509,11 @@ export function extractTurnState(text: string): {
       lastRole = 'assistant'
       lastAssistantStop = 'end_turn'
       lastAssistantBlockingTool = null
+      notificationEvent = undefined
       if (!Number.isNaN(at)) lastAssistantAt = at
     } else {
       lastRole = 'user'
+      notificationEvent = undefined
     }
   }
 
@@ -537,7 +528,8 @@ export function extractTurnState(text: string): {
         turnState: 'awaiting_input',
         turnEndedAt: null,
         lastActivityAt,
-        awaitingTool: lastAssistantBlockingTool as 'AskUserQuestion' | 'ExitPlanMode'
+        awaitingTool: lastAssistantBlockingTool,
+        notificationEvent
       }
     }
     // Claude writes assistant messages as STREAMING FRAGMENTS — a partial line carries no
@@ -552,7 +544,7 @@ export function extractTurnState(text: string): {
       lastAssistantStop === 'pause_turn'
     if (continuing) return { turnState: 'in_progress', turnEndedAt: null, lastActivityAt }
     const endedAt = Math.max(lastAssistantAt, lastTurnDurationAt)
-    return { turnState: 'awaiting', turnEndedAt: endedAt > 0 ? endedAt : null, lastActivityAt }
+    return { turnState: 'awaiting', turnEndedAt: endedAt > 0 ? endedAt : null, lastActivityAt, notificationEvent }
   }
   if (lastRole === 'user') return { turnState: 'in_progress', turnEndedAt: null, lastActivityAt }
   return { turnState: undefined, turnEndedAt: null, lastActivityAt }
@@ -726,7 +718,7 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
   const title = resolveTitle({ customTitle, aiTitle, summary, firstUserText })
   const previewSource = lastPrompt ?? firstUserText ?? ''
   const preview = toPreview(previewSource)
-  const { turnState, turnEndedAt, lastActivityAt, awaitingTool } = extractTurnState(text)
+  const { turnState, turnEndedAt, lastActivityAt, awaitingTool, notificationEvent } = extractTurnState(text)
 
   return {
     sessionId,
@@ -751,6 +743,7 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
     // A filesystem that does not track creation reports 0; absent reads unambiguously as unknown.
     ...(birthtimeMs > 0 ? { birthtimeMs } : {}),
     turnState,
+    notificationEvent,
     turnEndedAt,
     lastActivityAt,
     awaitingTool,

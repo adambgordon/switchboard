@@ -594,6 +594,55 @@ describe('extractTurnState', () => {
   const T1 = '2026-06-01T17:00:00.000Z'
   const T2 = '2026-06-01T17:00:30.000Z'
 
+  it('publishes one source marker for a streamed, completed reply through a later duration', async () => {
+    const first = { type: 'assistant', timestamp: T1, cwd: CWD, uuid: 'part1',
+      message: { id: 'response', role: 'assistant', content: 'First part' } }
+    const final = { ...first, uuid: 'part2', timestamp: T2,
+      message: { ...first.message, content: 'Last part', stop_reason: 'end_turn' } }
+    const later = '2026-06-01T17:00:42.000Z'
+    expect(extractTurnState(jsonl([first])).notificationEvent).toBeUndefined()
+    const file = path.join(tmpDir, 'completion.jsonl')
+    await writeFile(file, jsonl([first, final]))
+    const marker = { kind: 'turn-finished', sourceId: 'id:response', at: Date.parse(T2) }
+    expect((await extractMeta(file))?.notificationEvent).toEqual(marker)
+    await appendFile(file, jsonl([{ ...final, uuid: 'part3', timestamp: later },
+      { type: 'system', subtype: 'turn_duration', timestamp: later }]))
+    const meta = await extractMeta(file)
+    expect(meta?.notificationEvent).toEqual(marker)
+    expect(meta?.turnEndedAt).toBe(Date.parse(later))
+  })
+
+  it.each([
+    ['interrupt', { type: 'user', message: { content: '[Request interrupted by user]' } }],
+    ['compaction', { type: 'user', isCompactSummary: true, message: { content: 'summary' } }],
+    ['compaction boundary', { type: 'system', subtype: 'compact_boundary' }],
+    ['handoff', { type: 'system', subtype: 'informational', content: 'Backgrounding after the current tool finishes' }],
+    ['synthetic response', { type: 'assistant', message: { model: '<synthetic>', stop_reason: 'end_turn' } }],
+    ['new turn', { type: 'user', message: { content: 'Continue' } }]
+  ] as const)('clears the preceding completion on %s', (_description, row) => {
+    const reply = { type: 'assistant', timestamp: T1, message: { id: 'real', stop_reason: 'end_turn' } }
+    expect(extractTurnState(jsonl([reply, { ...row, timestamp: T2 }])).notificationEvent).toBeUndefined()
+  })
+
+  it('uses a blocking call ID for questions and clears it on the answer', () => {
+    const ask = (id: string) => ({ type: 'assistant', timestamp: T1,
+      message: { id: 'same-response', stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'AskUserQuestion', id }] } })
+    const rows = [ask('a'), ask('b')]
+    const state = extractTurnState(jsonl([...rows, { ...ask('c'), isSidechain: true }]))
+    expect(state.notificationEvent).toEqual({ kind: 'needs-input', sourceId: 'id:b', at: Date.parse(T1) })
+    expect(extractTurnState(jsonl([...rows, { type: 'user', timestamp: T2, message: {
+      content: [{ type: 'tool_result', tool_use_id: 'b', content: 'yes' }]
+    } }])).notificationEvent).toBeUndefined()
+  })
+
+  it('uses the envelope UUID or timestamp and source line when the provider ID is missing', () => {
+    const reply = { type: 'assistant', timestamp: T1, message: { stop_reason: 'end_turn' } }
+    expect(extractTurnState(jsonl([{ ...reply, uuid: 'envelope' }])).notificationEvent?.sourceId).toBe('id:envelope')
+    const two = extractTurnState(jsonl([reply, reply]))
+    expect(two.notificationEvent).toEqual({ kind: 'turn-finished', sourceId: `line:1:${Date.parse(T1)}`, at: Date.parse(T1) })
+    expect(extractTurnState(jsonl([{ ...reply, timestamp: 'unknown' }])).notificationEvent).toBeUndefined()
+  })
+
   it('awaiting when the last main line is an assistant end_turn', () => {
     const r = extractTurnState(
       jsonl([

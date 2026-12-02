@@ -41,6 +41,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import type {
   ConversationMeta,
+  ConversationNotificationEvent,
   MessageRole,
   Transcript,
   TranscriptBlock,
@@ -48,6 +49,7 @@ import type {
 } from '../../shared/types'
 import { isConversationalMessage } from '../../shared/messageCount'
 import { cleanTitle, toPreview } from './parser'
+import { codexNotificationEvent } from './notificationEvent'
 
 /** Default Codex sessions root: `~/.codex/sessions`. */
 export function defaultCodexRoot(): string {
@@ -319,12 +321,21 @@ export function extractCodexMetaFromText(
   // turn-state — driven by file-order task lifecycle + a pending request_user_input.
   let inTurn = false
   let turnEndedAt: number | null = null
-  const openUserInputCalls = new Set<string>()
+  const openUserInputCalls = new Map<string, { line: number; event?: ConversationNotificationEvent }>()
+  let finished: ConversationNotificationEvent | undefined
+  let compactedWithoutReply = false
+  // An abandoned call can lack an output. Liveness keeps its ID, while notifications can disregard
+  // all earlier questions at a turn boundary without walking that backlog for every subsequent turn.
+  let boundaryLine = -1
+  const clearNotifications = (line: number): void => {
+    finished = undefined
+    boundaryLine = line
+  }
 
   const lines = splitLines(text)
   const allowItemStream = !hasLegacyUserStream(lines)
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     const obj = parseLine(line)
     if (!obj) continue
     const payload = asRecord(obj.payload)
@@ -351,6 +362,8 @@ export function extractCodexMetaFromText(
     }
     if (obj.type === 'compacted') {
       compactionCount += 1
+      compactedWithoutReply = true
+      clearNotifications(index)
       continue
     }
 
@@ -358,6 +371,8 @@ export function extractCodexMetaFromText(
       const pt = payload.type
       const m = humanTurnText(payload, allowItemStream)
       if (m.trim().length > 0) {
+        compactedWithoutReply = false
+        clearNotifications(index)
         if (firstUser == null) firstUser = m
         lastUser = m
         if (
@@ -381,15 +396,25 @@ export function extractCodexMetaFromText(
       // letting `Reasoning`/`CommandExecution` advance the clock would expire an OSC-reported
       // question (see currentInputRequestedAt) while the agent is still waiting on the user.
       if (pt === 'agent_message' || (pt === 'item_completed' && itemType(payload) === 'AgentMessage')) {
+        compactedWithoutReply = false
         if (!Number.isNaN(at)) lastActivityAt = at
         continue
       }
       if (pt === 'task_started') {
         inTurn = true
+        compactedWithoutReply = false
+        clearNotifications(index)
         continue
       }
       if (pt === 'task_complete' || pt === 'turn_aborted') {
         inTurn = false
+        const endedAtCompaction = compactedWithoutReply &&
+          (typeof payload.last_agent_message !== 'string' || !payload.last_agent_message.trim())
+        if (pt === 'turn_aborted' || endedAtCompaction) clearNotifications(index)
+        else {
+          const next = codexNotificationEvent(obj.type, payload, at, index)
+          if (next?.sourceId !== finished?.sourceId) finished = next
+        }
         if (!Number.isNaN(at)) {
           turnEndedAt = at
           lastActivityAt = at
@@ -421,6 +446,7 @@ export function extractCodexMetaFromText(
       const pt = payload.type
       if (pt === 'message' && payload.role === 'assistant') {
         const assistantText = contentText(payload.content)
+        if (compactedWithoutReply && assistantText.trim()) compactedWithoutReply = false
         if (
           isConversationalMessage({
             role: 'assistant',
@@ -436,10 +462,15 @@ export function extractCodexMetaFromText(
       // persisted in rollouts; the live PTY's explicit OSC notification covers that narrow gap.
       if (pt === 'function_call' && payload.name === 'request_user_input') {
         const callId = typeof payload.call_id === 'string' ? payload.call_id : ''
-        openUserInputCalls.add(callId)
+        const previous = openUserInputCalls.get(callId)
+        if (!callId || !previous?.event || previous.line < boundaryLine) {
+          openUserInputCalls.set(callId, { line: index, event: codexNotificationEvent(obj.type, payload, at, index) })
+        }
+        finished = undefined
         if (!Number.isNaN(at)) lastActivityAt = at
       } else if (pt === 'function_call_output') {
         const callId = typeof payload.call_id === 'string' ? payload.call_id : ''
+        if ((openUserInputCalls.get(callId)?.line ?? -1) > boundaryLine) finished = undefined
         if (openUserInputCalls.delete(callId) && !Number.isNaN(at)) lastActivityAt = at
       }
       continue
@@ -458,6 +489,15 @@ export function extractCodexMetaFromText(
   else if (openUserInputCalls.size > 0) turnState = 'awaiting_input'
   else if (inTurn) turnState = 'in_progress'
   else turnState = 'awaiting'
+
+  let notificationEvent = finished
+  let newestLine = boundaryLine
+  for (const question of openUserInputCalls.values()) {
+    if (question.line > newestLine) {
+      notificationEvent = question.event
+      newestLine = question.line
+    }
+  }
 
   return {
     sessionId,
@@ -480,6 +520,7 @@ export function extractCodexMetaFromText(
     contextTokens,
     firstActivityAt,
     turnState,
+    notificationEvent,
     turnEndedAt,
     lastActivityAt,
     threadSource: threadSource ?? undefined,

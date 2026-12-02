@@ -65,6 +65,14 @@ export interface TranscriptMessage {
  */
 export type TurnState = 'in_progress' | 'awaiting' | 'awaiting_input'
 
+export interface ConversationNotificationEvent {
+  kind: 'needs-input' | 'turn-finished'
+  /** Stable within a conversation and kind, including across index passes. */
+  sourceId: string
+  /** Time the source event occurred, independent of later transcript or file updates. */
+  at: number
+}
+
 /**
  * What Claude reports about one of its own live sessions. Deliberately only the two values we act
  * on: anything else Claude may write is read as "no claim" rather than guessed at, because guessing
@@ -136,6 +144,8 @@ export interface ConversationMeta {
    * working/asking/awaiting/quiet split.
    */
   turnState?: TurnState
+  /** The current native-notification candidate, independent of liveness or read state. */
+  notificationEvent?: ConversationNotificationEvent
   /** ms epoch when the last turn ended (assistant end_turn / turn_duration), or null. */
   turnEndedAt?: number | null
   /**

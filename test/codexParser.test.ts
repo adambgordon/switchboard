@@ -160,6 +160,67 @@ function itemStreamLines(opts: { cwd?: string; userItem?: object } = {}): object
 }
 
 describe('extractCodexMetaFromText', () => {
+  const session = { type: 'session_meta', payload: { cwd: '/sample', originator: 'codex-tui' } }
+  const finish = { timestamp: TS2, type: 'event_msg', payload: { type: 'task_complete', turn_id: 'turn-1' } }
+  const ask = (id: string) => ({ type: 'response_item', timestamp: TS,
+    payload: { type: 'function_call', name: 'request_user_input', call_id: id } })
+  const answer = (id: string) => ({ type: 'response_item', timestamp: TS3,
+    payload: { type: 'function_call_output', call_id: id } })
+  const candidate = (...events: object[]) => extractCodexMetaFromText(jsonl([session, ...events]), 'abc', 0, 1)?.notificationEvent
+
+  it('records explicit completion even if no in-progress pass ran, and ignores repeated timestamps for its turn ID', () => {
+    const expected = { kind: 'turn-finished', sourceId: 'id:turn-1', at: Date.parse(TS2) }
+    expect(candidate(finish)).toEqual(expected)
+    expect(candidate(finish, { ...finish, timestamp: TS3 })).toEqual(expected)
+    expect(candidate({ ...finish, payload: { type: 'task_complete' } })).toEqual({
+      ...expected, sourceId: `line:1:${Date.parse(TS2)}`
+    })
+  })
+
+  it.each(['turn_aborted', 'task_started'])('clears the source event on %s including any abandoned questions', (type) => {
+    const boundary = { type: 'event_msg', timestamp: TS3, payload: { type } }
+    expect(candidate(finish, boundary)).toBeUndefined()
+    expect(candidate(ask('a'), boundary)).toBeUndefined()
+  })
+
+  it('only offers a still-pending question and keeps its original time through duplicate calls', () => {
+    const a = ask('a')
+    const b = ask('b')
+    const first = { kind: 'needs-input', sourceId: 'id:a', at: Date.parse(TS) }
+    expect(candidate(a, { ...a, timestamp: TS2 })).toEqual(first)
+    expect(candidate(a, b, answer('other'), finish)).toEqual({ ...first, sourceId: 'id:b' })
+    expect(candidate(a, b, answer('b'))).toEqual(first)
+    expect(candidate(a, finish, answer('a'))).toBeUndefined()
+    expect(candidate(finish, a, answer('a'))).toBeUndefined()
+  })
+
+  it('does not offer the last completion through a compaction or a new human turn', () => {
+    expect(candidate(finish, { type: 'compacted', payload: {} })).toBeUndefined()
+    expect(candidate(finish, { type: 'event_msg', timestamp: TS3, payload: { type: 'user_message', message: 'Continue' } })).toBeUndefined()
+  })
+
+  it('keeps a compaction-only task completion silent while allowing a reply after the checkpoint', () => {
+    const checkpoint = { type: 'compacted', payload: {} }
+    expect(candidate(checkpoint, finish)).toBeUndefined()
+    const withReply = { ...finish, payload: { ...finish.payload, last_agent_message: 'Done' } }
+    const expected = { kind: 'turn-finished', sourceId: 'id:turn-1', at: Date.parse(TS2) }
+    expect(candidate(checkpoint, withReply)).toEqual(expected)
+    expect(candidate(checkpoint, { type: 'response_item', payload: {
+      type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }]
+    } }, finish)).toEqual(expected)
+  })
+
+  it('can reuse an abandoned call ID and still chooses the most recent open question', () => {
+    const abort = { type: 'event_msg', timestamp: TS, payload: { type: 'turn_aborted' } }
+    const restarted = { ...ask('a'), timestamp: TS3 }
+    expect(candidate(ask('a'), abort, ask('b'), restarted)).toEqual({
+      kind: 'needs-input', sourceId: 'id:a', at: Date.parse(TS3)
+    })
+    expect(candidate(ask('a'), abort, finish, answer('a'))).toEqual({
+      kind: 'turn-finished', sourceId: 'id:turn-1', at: Date.parse(TS2)
+    })
+  })
+
   it('counts completed compactions from top-level rollout checkpoints', () => {
     const lines: object[] = [
       { type: 'session_meta', payload: { cwd: '/project', originator: 'codex-tui' } },
