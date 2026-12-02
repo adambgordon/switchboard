@@ -853,6 +853,53 @@ body.sb-resizing .sb-pane {
   flex-shrink: 0;
   color: var(--ink-faint);
 }
+.sb-notification-row,
+.sb-notification-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.sb-notification-row {
+  justify-content: space-between;
+}
+.sb-notification-row,
+.sb-notification-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+.sb-notification-label {
+  margin-top: var(--s2);
+}
+.sb-notification-choices {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.sb-notification-choices .sb-seg-btn {
+  position: relative;
+  cursor: pointer;
+}
+.sb-notification-choices input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.sb-notification-choices .sb-seg-btn:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+.sb-notification-choices .sb-seg-btn:has(input:disabled) {
+  pointer-events: none;
+  opacity: 0.6;
+}
+.sb-notification-status:empty {
+  display: none;
+}
 /* A key cap inside a sentence (a setting's description, a What's New slide) shrinks from its full size
    so it sits in the line. */
 .sb-setting-desc .sb-kbd,

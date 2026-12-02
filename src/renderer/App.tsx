@@ -965,6 +965,9 @@ export default function App() {
     if (view1.id) s.add(view1.id)
     return s
   }, [view0.id, view1.id])
+  useLayoutEffect(() => {
+    window.api.reportVisibleConversations([...visibleIds])
+  }, [visibleIds])
 
   // THE composition of liveness for one session, hoisted so every surface reading it reads the same
   // value: the rail's rows, the bell, both tab strips, and the read/unread toggle. A second derivation
@@ -2259,8 +2262,8 @@ export default function App() {
     [isUnlinkedId, markRead]
   )
   const markAllAttentionRead = useCallback(() => {
-    for (const e of attentionRef.current) markAttentionRead(e.sessionId)
-  }, [markAttentionRead])
+    markRead(attentionRef.current.map((item) => item.sessionId).filter((id) => !isUnlinkedId(id)))
+  }, [isUnlinkedId, markRead])
 
   // Toggle a live conversation read/unread: a solid (awaiting) OR pulsing (asking) dot → read;
   // anything else → unread (which restores the pulse on a question state — see resolveLiveState).
@@ -2362,11 +2365,9 @@ export default function App() {
   // Only a running conversation has a dot to mark, and an unlinked one shows none.
   const markManyRead = useCallback(
     (ids: readonly string[], read: boolean) => {
-      for (const id of ids) {
-        if (isUnlinkedId(id) || !ptys.bySession.has(id)) continue
-        if (read) markRead(id)
-        else markUnread(id)
-      }
+      const targets = ids.filter((id) => !isUnlinkedId(id) && ptys.bySession.has(id))
+      if (read) markRead(targets)
+      else for (const id of targets) markUnread(id)
     },
     [isUnlinkedId, ptys.bySession, markRead, markUnread]
   )

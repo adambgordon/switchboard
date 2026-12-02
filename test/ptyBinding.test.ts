@@ -721,10 +721,14 @@ describe('PtyManager Codex identity probing', () => {
     // than the eager burst lasts (three re-indexes, ~1.5s), so a resumed terminal's first probes find
     // nothing. Without the paced retry for unproven terminals it would never be verified at all — and
     // its own conversation is already indexed, so no signature change would ever come to rescue it.
-    mgr.resume(S1, CWD, 'codex')
+    const pty = mgr.resume(S1, CWD, 'codex')
+    const confirmed = vi.fn()
+    mgr.on('identity-confirmed', confirmed)
     answer = () => []
     for (let i = 0; i < 6; i++) await mgr.probeCodexIdentity(new Set([S1]))
     expect(calls).toHaveLength(3)
+    expect(mgr.confirmedCodexSession(pty.ptyId)).toBe(false)
+    expect(confirmed).not.toHaveBeenCalled()
 
     const clock = vi.spyOn(Date, 'now')
     clock.mockReturnValue(Date.now() + 10_001)
@@ -732,6 +736,8 @@ describe('PtyManager Codex identity probing', () => {
     await mgr.probeCodexIdentity(new Set([S1]))
     clock.mockRestore()
     expect(calls).toHaveLength(4)
+    expect(mgr.confirmedCodexSession(pty.ptyId)).toBe(true)
+    expect(confirmed).toHaveBeenCalledTimes(1)
   })
 
   // --- write() carries no identity bookkeeping ---

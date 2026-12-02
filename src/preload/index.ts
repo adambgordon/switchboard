@@ -91,6 +91,13 @@ const api: SwitchboardApi = {
 
   getPathForFile: (file) => webUtils.getPathForFile(file),
 
+  getNotificationSettings: () => ipcRenderer.invoke(IPC.notificationSettings),
+  updateNotificationPreferences: (patch) => ipcRenderer.invoke(IPC.notificationUpdate, patch),
+  sendTestNotification: () => ipcRenderer.invoke(IPC.notificationTest),
+  onNotificationSettingsChanged: (cb) => subscribe(IPC.notificationChanged, cb as never),
+  reportVisibleConversations: (ids) => ipcRenderer.send(IPC.notificationVisible, ids),
+  reportConversationsRead: (ids) => ipcRenderer.send(IPC.notificationRead, ids),
+
   getUpdateInfo: () => ipcRenderer.invoke(IPC.updatesGetInfo),
   checkForUpdates: (force = false) => ipcRenderer.invoke(IPC.updatesCheck, force),
   getUpdateCheckState: () => ipcRenderer.invoke(IPC.updatesCheckStateGet),

@@ -6,6 +6,24 @@
  * Electron emits `ready` only after this entry's top-level await settles, so the app's pre-ready setup
  * still runs before `ready`.
  */
-import { runLaunchHealth } from './selfInstall'
+import { app } from 'electron'
+import { installContext, runLaunchHealth } from './selfInstall'
 
-if (runLaunchHealth() === 'continue') await import('./index')
+if (runLaunchHealth() === 'continue') {
+  const context = installContext()
+  let earlyClick: string | null = null
+  let receive = (url: string): void => { earlyClick = url }
+  if (process.platform === 'darwin' && context.installed && context.info && !process.env.SWITCHBOARD_SMOKE) {
+    const prefix = context.info.appId.toLowerCase() + '.notification://'
+    // LaunchServices may deliver the opening URL before Electron's ready event or the first window.
+    app.on('open-url', (event, url) => {
+      if (url.length <= 256 && url.startsWith(prefix)) {
+        event.preventDefault()
+        receive(url)
+      }
+    })
+  }
+  const application = await import('./index')
+  receive = application.receiveNotificationUrl
+  if (earlyClick) receive(earlyClick)
+}

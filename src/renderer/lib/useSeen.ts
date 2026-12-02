@@ -61,8 +61,8 @@ export interface Seen {
   markSeen: (sessionId: string, ts: number) => void
   /** Manually mark a conversation unread as of now (forces the solid dot). */
   markUnread: (sessionId: string) => void
-  /** Force a conversation to read: clear any manual-unread flag AND advance its seen marker. */
-  markRead: (sessionId: string) => void
+  /** Mark the chosen conversations read and clear their delivered notifications. */
+  markRead: (selection: string | string[]) => void
   /** Migrate a session's markers from `oldId` to `newId` (a new-Codex bind swaps the placeholder id
    *  for the real one). No-op when there's nothing stored under `oldId`. */
   rekey: (oldId: string, newId: string) => void
@@ -123,12 +123,13 @@ export function useSeen(): Seen {
   )
 
   const markRead = useCallback(
-    (sessionId: string) => {
+    (selection: string | string[]) => {
+      const ids = typeof selection === 'string' ? [selection] : selection
+      if (!ids.length) return
       const ts = Date.now()
-      // Advance the seen marker (forward-only), so the timestamp logic also reads "read".
-      mutate(SEEN_KEY, setSeen, (m) => advanceMark(m, sessionId, ts))
-      // Drop any manual-unread override.
-      mutate(UNREAD_KEY, setUnread, (m) => clearMark(m, sessionId))
+      mutate(SEEN_KEY, setSeen, (m) => ids.reduce((marks, id) => advanceMark(marks, id, ts), m))
+      mutate(UNREAD_KEY, setUnread, (m) => ids.reduce((marks, id) => clearMark(marks, id), m))
+      window.api.reportConversationsRead(ids)
     },
     [mutate]
   )

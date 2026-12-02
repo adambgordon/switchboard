@@ -447,6 +447,11 @@ export class PtyManager extends EventEmitter {
     return null
   }
 
+  /** A resumed Codex terminal can still be waiting for OS confirmation of its requested session. */
+  confirmedCodexSession(ptyId: string): boolean {
+    return this.live.get(ptyId)?.identityConfirmed === true
+  }
+
   /** Is any live PTY's Codex identity worth asking the OS about? EVERY live Codex PTY is, not only the
    *  ones still waiting to learn their conversation — see `identityConfirmed`. Lets the re-index path
    *  skip building the eligible-id set entirely when no Codex session is live at all; that path runs on
@@ -571,10 +576,12 @@ export class PtyManager extends EventEmitter {
       if (!probedCandidates.has(sessionId)) continue // not the set this result was computed against
       applied.add(ptyId)
       if (e.sessionId === sessionId) {
-        // The terminal is running exactly what the row already says. Nothing to announce — just record
-        // that the identity is now OS-proven rather than merely assumed, which is what lets the paced
-        // retry stop. This is the ONLY place a correct-but-unobserved PTY (a resumed one) settles.
-        e.identityConfirmed = true
+        // A resumed terminal can confirm the session it already reports. That ends the paced retry
+        // and makes it eligible for notifications without moving any session-keyed state.
+        if (!e.identityConfirmed) {
+          e.identityConfirmed = true
+          this.emit('identity-confirmed')
+        }
         continue
       }
       this.bindCodex(ptyId, sessionId)

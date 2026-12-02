@@ -1,0 +1,302 @@
+import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  type NotificationPermission,
+  type NotificationPreferences,
+  type NotificationSettingsState
+} from '../shared/notifications'
+import type { ConversationMeta, ConversationNotificationEvent } from '../shared/types'
+import type { SenderRequest } from './notificationSender'
+
+type Kind = ConversationNotificationEvent['kind']
+type Delivery = { id: string; sessionId: string; kind: Kind; at: number } | { id: string; sessionId: null; kind: 'test'; at: number }
+type Send = (request: SenderRequest) => Promise<NotificationPermission>
+const LIMIT = 256
+const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function patched(prefs: NotificationPreferences, patch: unknown): NotificationPreferences {
+  if (!isRecord(patch)) return prefs
+  return {
+    needsInput: typeof patch.needsInput === 'boolean' ? patch.needsInput : prefs.needsInput,
+    turnFinished: typeof patch.turnFinished === 'boolean' ? patch.turnFinished : prefs.turnFinished,
+    detail: patch.detail === 'generic' || patch.detail === 'title' || patch.detail === 'preview' ? patch.detail : prefs.detail
+  }
+}
+
+function eligible(kind: Delivery['kind'], prefs: NotificationPreferences): boolean {
+  if (kind === 'needs-input') return prefs.needsInput
+  if (kind === 'turn-finished') return prefs.turnFinished
+  return prefs.needsInput || prefs.turnFinished
+}
+
+/** Only opaque IDs, routing information and preferences go to disk. Banner content lives until dispatch. */
+export class DesktopNotifications {
+  private prefs = DEFAULT_NOTIFICATION_PREFERENCES
+  private permission: NotificationPermission
+  private error: string | null = null
+  private storageFailed = false
+  private revision = 0
+  private readonly delivered = new Map<string | null, Delivery>()
+  private readonly removals = new Set<string>()
+  private readonly posts = new Map<string, Extract<SenderRequest, { op: 'post' }>>()
+  private serial: Promise<void> = Promise.resolve()
+  private flushing: Promise<void> | null = null
+  private checking: Promise<void> | null = null
+  private disposed = false
+
+  constructor(
+    private readonly file: string,
+    private readonly send: Send | null,
+    private readonly changed: (state: NotificationSettingsState) => void,
+    private readonly preferencesChanged: () => void
+  ) {
+    this.permission = send ? 'unknown' : 'unavailable'
+    let saved: unknown
+    try { saved = JSON.parse(readFileSync(file, 'utf8')) } catch { return }
+    if (!isRecord(saved) || saved.version !== 1) return
+    this.prefs = patched(DEFAULT_NOTIFICATION_PREFERENCES, saved.preferences)
+    if (Array.isArray(saved.remove)) {
+      for (const id of saved.remove.slice(0, LIMIT * 2)) {
+        if (typeof id === 'string' && UUID.test(id)) this.removals.add(id)
+      }
+    }
+    if (Array.isArray(saved.delivered)) {
+      for (const d of saved.delivered.slice(-LIMIT)) {
+        if (!isRecord(d) || typeof d.id !== 'string' || !UUID.test(d.id) || this.removals.has(d.id)) continue
+        const { id, sessionId, kind, at } = d
+        if (typeof at !== 'number' || !Number.isFinite(at)) continue
+        if (kind === 'test' && sessionId === null) this.delivered.set(null, { id, sessionId, kind, at })
+        else if ((kind === 'needs-input' || kind === 'turn-finished') && typeof sessionId === 'string' && sessionId) {
+          this.delivered.set(sessionId, { id, sessionId, kind, at })
+        }
+      }
+    }
+    for (const entry of this.delivered.values()) if (!eligible(entry.kind, this.prefs)) this.forget(entry)
+    if (this.removals.size) void this.flush()
+  }
+
+  get state(): NotificationSettingsState {
+    return { preferences: this.prefs, permission: this.permission,
+      error: this.storageFailed ? 'Couldn’t save notification settings and delivery state.' : this.error, revision: this.revision }
+  }
+
+  get enabled(): boolean {
+    return !!this.send && eligible('test', this.prefs) && !this.disposed
+  }
+
+  private publish(): void {
+    if (this.disposed) return
+    this.revision++
+    this.changed(this.state)
+  }
+
+  private status(permission: NotificationPermission, error: string | null): void {
+    if (this.permission === permission && this.error === error) return
+    this.permission = permission
+    this.error = error
+    this.publish()
+  }
+
+  private save(preferences = this.prefs): boolean {
+    const temp = this.file + '.tmp'
+    try {
+      writeFileSync(temp, JSON.stringify({ version: 1, preferences, delivered: [...this.delivered.values()], remove: [...this.removals] }), { mode: 0o600 })
+      renameSync(temp, this.file)
+      if (this.storageFailed) {
+        this.storageFailed = false
+        this.publish()
+      }
+      return true
+    } catch {
+      if (!this.storageFailed) {
+        this.storageFailed = true
+        this.publish()
+      }
+      return false
+    }
+  }
+
+  private enqueue(action: () => Promise<void>): Promise<void> {
+    this.serial = this.serial.then(async () => {
+      if (this.disposed || !this.send) return
+      try { await action() }
+      catch { this.status(this.permission, 'Couldn’t reach the notification sender. Check access and try again.') }
+    })
+    return this.serial
+  }
+
+  private check(op: 'status' | 'authorize'): Promise<void> {
+    if (!this.enabled) return Promise.resolve()
+    if (op === 'status' && this.checking) return this.checking
+    const run = this.enqueue(async () => {
+      if (this.enabled) this.status(await this.send!({ op }), null)
+    })
+    this.checking = run
+    void run.then(() => { if (this.checking === run) this.checking = null })
+    return run
+  }
+
+  async settings(): Promise<NotificationSettingsState> {
+    await this.check('status')
+    if (this.removals.size) await this.flush()
+    return this.state
+  }
+
+  async update(patch: unknown): Promise<NotificationSettingsState> {
+    if (this.disposed) return this.state
+    const previous = this.prefs
+    const next = patched(previous, patch)
+    if (previous.needsInput === next.needsInput && previous.turnFinished === next.turnFinished && previous.detail === next.detail) return this.state
+    const tighten = (previous.detail === 'preview' && next.detail !== 'preview') ||
+      (previous.detail === 'title' && next.detail === 'generic')
+    for (const entry of this.delivered.values()) {
+      if (!eligible(entry.kind, next) || (tighten && entry.kind !== 'test')) this.forget(entry)
+    }
+    if (!this.save(next)) {
+      await this.flush()
+      return this.state
+    }
+    this.prefs = next
+    this.publish()
+    const permission = !eligible('test', previous) ? this.check('authorize') : Promise.resolve()
+    this.preferencesChanged()
+    await permission
+    await this.flush()
+    return this.state
+  }
+
+  post(sessionId: string, kind: Kind, title: string, body: string): void {
+    this.add({ id: randomUUID(), sessionId, kind, at: Date.now() }, title, body)
+  }
+
+  async test(): Promise<NotificationSettingsState> {
+    if (!this.enabled) return this.state
+    await this.check('status')
+    if (this.permission === 'notDetermined' && !this.error) await this.check('authorize')
+    if (this.permission === 'authorized' && !this.error) {
+      this.add({ id: randomUUID(), sessionId: null, kind: 'test', at: Date.now() }, 'Switchboard notifications', 'This is a test notification.')
+      await this.flush()
+    }
+    return this.state
+  }
+
+  private add(entry: Delivery, title: string, body: string): void {
+    if (!this.enabled || !eligible(entry.kind, this.prefs)) return
+    const prior = this.delivered.get(entry.sessionId)
+    if (prior) this.forget(prior)
+    if (this.removals.size >= LIMIT) {
+      this.save()
+      void this.flush()
+      return
+    }
+    if (this.delivered.size >= LIMIT) this.forget(this.delivered.values().next().value!)
+    this.delivered.set(entry.sessionId, entry)
+    if (!this.save()) {
+      this.delivered.delete(entry.sessionId)
+      void this.flush()
+      return
+    }
+    this.posts.set(entry.id, { op: 'post', id: entry.id, title, body })
+    void this.flush()
+  }
+
+  private forget(entry: Delivery): void {
+    this.delivered.delete(entry.sessionId)
+    // An unsent post can simply disappear. Anything in flight may already be in Notification Center.
+    if (!this.posts.delete(entry.id)) this.removals.add(entry.id)
+  }
+
+  clear(ids: Iterable<string>): void {
+    if (this.disposed) return
+    let dirty = false
+    for (const id of ids) {
+      const entry = this.delivered.get(id)
+      if (entry) {
+        this.forget(entry)
+        dirty = true
+      }
+    }
+    if (dirty) {
+      this.save()
+      void this.flush()
+    }
+  }
+
+  /** Persisted banners can outlive their terminal. A later turn on disk still supersedes them. */
+  reconcile(index: ReadonlyMap<string, ConversationMeta>, hidden: ReadonlySet<string>): void {
+    const stale: string[] = []
+    for (const entry of this.delivered.values()) {
+      if (entry.sessionId === null) continue
+      const meta = index.get(entry.sessionId)
+      if (hidden.has(entry.sessionId) || (meta && (
+        (meta.notificationEvent?.at ?? 0) > entry.at ||
+        ((meta.lastActivityAt ?? 0) > entry.at && (
+          meta.turnState === 'in_progress' || (entry.kind === 'needs-input' && meta.turnState === 'awaiting')
+        ))
+      ))) stale.push(entry.sessionId)
+    }
+    this.clear(stale)
+  }
+
+  /** Claiming the native token before navigation makes repeated activations harmless across restarts. */
+  claim(id: string): Delivery | null {
+    if (!this.enabled) return null
+    for (const entry of this.delivered.values()) {
+      if (entry.id !== id || !eligible(entry.kind, this.prefs)) continue
+      this.forget(entry)
+      const saved = this.save()
+      void this.flush()
+      return saved ? entry : null
+    }
+    return null
+  }
+
+  private flush(): Promise<void> {
+    if (this.flushing) return this.flushing
+    if (!this.send || this.disposed || (!this.posts.size && !this.removals.size)) return Promise.resolve()
+    const run = this.enqueue(async () => {
+      try {
+        while (!this.disposed && (this.removals.size || this.posts.size)) {
+          if (this.removals.size) {
+            const ids = [...this.removals].slice(0, 32)
+            const permission = await this.send!({ op: 'remove', ids })
+            for (const id of ids) this.removals.delete(id)
+            this.status(permission, this.error)
+            this.save()
+            continue
+          }
+          const post = this.posts.values().next().value!
+          this.posts.delete(post.id)
+          try {
+            const permission = await this.send!(post)
+            this.status(permission, null)
+            if (permission === 'authorized') continue
+          } catch {
+            this.status(this.permission, 'Couldn’t send the notification. Check access and try again.')
+          }
+          const entry = [...this.delivered.values()].find(d => d.id === post.id)
+          if (entry) {
+            this.forget(entry)
+            this.save()
+          }
+        }
+      } finally {
+        this.flushing = null
+      }
+    })
+    this.flushing = run
+    return run
+  }
+
+  dispose(): void {
+    this.disposed = true
+    if (!this.posts.size) return
+    for (const entry of this.delivered.values()) if (this.posts.has(entry.id)) this.forget(entry)
+    this.save()
+  }
+}

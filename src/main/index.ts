@@ -13,9 +13,10 @@ import {
   flushTabWorkspace,
   flushMetaStore,
   sessionWorkerServes,
-  navigationWindowFocused,
+  windowFocusChanged,
   killUpdateBuild
 } from './ipc'
+export { receiveNotificationUrl } from './ipc'
 import { applyStagedAtQuit, confirmHealthy, earlyLaunch } from './selfInstall'
 import { scheduleDockFix } from './dockFix'
 import { installAppMenu } from './menu'
@@ -137,7 +138,7 @@ function createWindow(init?: WindowInit): BrowserWindow {
   // cannot observe its own focus. Wired per window, and before it is shown, so the show()-triggered
   // focus is forwarded rather than missed.
   wireWindowFocus(win, (focused) => {
-    if (focused) navigationWindowFocused(win.webContents.id)
+    windowFocusChanged(win.webContents.id, focused)
     if (!win.isDestroyed()) win.webContents.send(IPC.windowFocusChanged, focused)
   })
   // Remember size + position + maximized/fullscreen so the next launch matches.

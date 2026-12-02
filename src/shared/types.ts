@@ -1,4 +1,5 @@
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from './navigation'
+import type { NotificationPreferences, NotificationSettingsState } from './notifications'
 
 /**
  * Shared contract between the Electron main process, the preload bridge, and the
@@ -446,6 +447,12 @@ export const IPC = {
   windowFocusChanged: 'window:focusChanged', // push (focused) — OS window focus/blur
   appRefreshStart: 'app:refreshStart', // push: ⌘R refresh begun — renderer covers the window with the white veil
   appRefreshEnd: 'app:refreshEnd', // push: ⌘R refresh restored — renderer fades the veil back out
+  notificationSettings: 'notifications:get',
+  notificationUpdate: 'notifications:update',
+  notificationTest: 'notifications:test',
+  notificationChanged: 'notifications:changed',
+  notificationVisible: 'notifications:visible',
+  notificationRead: 'notifications:read',
   updatesGetInfo: 'updates:getInfo', // build version/sha + whether this copy can self-update
   updatesCheck: 'updates:check', // compare the build commit to main via Git
   updatesCheckStateGet: 'updates:checkStateGet',
@@ -798,6 +805,14 @@ export interface SwitchboardApi {
   // under the node tsconfig) — a type reference, not a DOM import.
   /** Resolve a dropped File to its absolute filesystem path (Electron webUtils). */
   getPathForFile(file: File): string
+
+  // --- macOS notifications ---
+  getNotificationSettings(): Promise<NotificationSettingsState>
+  updateNotificationPreferences(patch: Partial<NotificationPreferences>): Promise<NotificationSettingsState>
+  sendTestNotification(): Promise<NotificationSettingsState>
+  onNotificationSettingsChanged(cb: (state: NotificationSettingsState) => void): () => void
+  reportVisibleConversations(ids: string[]): void
+  reportConversationsRead(ids: string[]): void
 
   // --- self-update ---
   /** Build version/sha + whether this copy can rebuild itself (source repo findable, packaged). */
