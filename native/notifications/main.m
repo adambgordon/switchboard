@@ -157,7 +157,8 @@ static NSString *permissionName(UNAuthorizationStatus status) {
     self.parent.bundleIdentifier.lowercaseString, identifier]];
   [self started];
   NSWorkspaceOpenConfiguration *config = NSWorkspaceOpenConfiguration.configuration;
-  config.activates = YES;
+  // Focusing a window marks its panes read. The parent claims this click before it focuses the destination.
+  config.activates = NO;
   config.createsNewApplicationInstance = NO;
   [NSWorkspace.sharedWorkspace openURLs:@[url] withApplicationAtURL:self.parent.bundleURL configuration:config
     completionHandler:^(NSRunningApplication *app, NSError *err) {

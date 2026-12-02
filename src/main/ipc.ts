@@ -708,7 +708,11 @@ const conversationIndex = new LatestTask(
     for (const group of groups) for (const conversation of group.conversations) byId.set(conversation.sessionId, conversation)
     indexedConversations = byId
     mgr?.setTurnSnapshots(byId)
-    desktopNotifications?.reconcile(byId, hiddenSessionIds)
+    desktopNotifications?.reconcile(byId, hiddenSessionIds, notificationIndexSettled, id => {
+      const pty = mgr?.findBySession(id)
+      return pty?.agent === 'codex' && pty.inputRequestedAt !== null && !pty.provisional &&
+        mgr?.confirmedCodexSession(pty.ptyId) === true
+    })
     syncNotifications()
     revealNotificationWhenReady()
     const sig = JSON.stringify(snapshot)

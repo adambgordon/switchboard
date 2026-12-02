@@ -155,8 +155,31 @@ describe('desktop notification delivery', () => {
       ['old', { turnState: 'in_progress', lastActivityAt: later } as ConversationMeta],
       ['current', { turnState: 'awaiting', turnEndedAt: later } as ConversationMeta]
     ])
-    service.reconcile(index, new Set(['hidden']))
+    service.reconcile(index, new Set(['hidden']), true, () => false)
     expect(posts().map(p => service.claim(p.id)?.sessionId)).toEqual([undefined, 'current', undefined])
+    await settle()
+  })
+
+  it('withdraws restored missing conversations only after indexing settles, preserving a live runtime question', async () => {
+    const first = desktop()
+    await first.service.update({ needsInput: true, turnFinished: true, detail: 'preview' })
+    first.service.post('deleted', 'turn-finished', 'private', 'reply')
+    first.service.post('closed-question', 'needs-input', 'question', '')
+    first.service.post('live-question', 'needs-input', 'approval', '')
+    await settle()
+    const [deleted, closed, live] = first.posts().map(p => p.id)
+    first.service.dispose()
+    const second = desktop()
+    const runtimeInput = (id: string) => id === 'live-question'
+    second.service.reconcile(new Map(), new Set(), false, runtimeInput)
+    await settle()
+    expect(second.requests).toEqual([])
+    second.service.reconcile(new Map(), new Set(), true, runtimeInput)
+    await settle()
+    expect(second.requests).toEqual([{ op: 'remove', ids: [deleted, closed] }])
+    expect(second.service.claim(deleted)).toBeNull()
+    expect(second.service.claim(closed)).toBeNull()
+    expect(second.service.claim(live)?.sessionId).toBe('live-question')
     await settle()
   })
 })

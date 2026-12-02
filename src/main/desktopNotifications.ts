@@ -228,17 +228,22 @@ export class DesktopNotifications {
   }
 
   /** Persisted banners can outlive their terminal. A later turn on disk still supersedes them. */
-  reconcile(index: ReadonlyMap<string, ConversationMeta>, hidden: ReadonlySet<string>): void {
+  reconcile(
+    index: ReadonlyMap<string, ConversationMeta>, hidden: ReadonlySet<string>,
+    settled: boolean, hasRuntimeInput: (sessionId: string) => boolean
+  ): void {
     const stale: string[] = []
     for (const entry of this.delivered.values()) {
       if (entry.sessionId === null) continue
       const meta = index.get(entry.sessionId)
-      if (hidden.has(entry.sessionId) || (meta && (
-        (meta.notificationEvent?.at ?? 0) > entry.at ||
-        ((meta.lastActivityAt ?? 0) > entry.at && (
-          meta.turnState === 'in_progress' || (entry.kind === 'needs-input' && meta.turnState === 'awaiting')
-        ))
-      ))) stale.push(entry.sessionId)
+      if (hidden.has(entry.sessionId)) stale.push(entry.sessionId)
+      else if (!meta) {
+        // A live Codex question can arrive through the terminal before the index lists the session.
+        if (settled && !(entry.kind === 'needs-input' && hasRuntimeInput(entry.sessionId))) stale.push(entry.sessionId)
+      } else if ((meta.notificationEvent?.at ?? 0) > entry.at ||
+          ((meta.lastActivityAt ?? 0) > entry.at && (
+            meta.turnState === 'in_progress' || (entry.kind === 'needs-input' && meta.turnState === 'awaiting')
+          ))) stale.push(entry.sessionId)
     }
     this.clear(stale)
   }
