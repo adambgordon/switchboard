@@ -50,6 +50,89 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('NotificationTracker', () => {
+  it.each(['terminal', 'rollout', 'first receipt after answer', 'answer and fresh receipt together'] as const)(
+    'settles a delivered call against the first terminal receipt (%s)', order => {
+      const { sync, post, clear, tracker } = harness()
+      const session = live('c', undefined, 'codex')
+      const iso = (at: number) => new Date(at).toISOString()
+      const rows: object[] = [
+        { type: 'session_meta', payload: { cwd: '/sample' } },
+        { type: 'event_msg', timestamp: iso(1010), payload: { type: 'user_message', message: 'Start' } },
+        { type: 'event_msg', timestamp: iso(1020), payload: { type: 'task_started', turn_id: 't' } }
+      ]
+      const parse = () => extractCodexMetaFromText(rows.map(row => JSON.stringify(row)).join('\n'), 'c', Date.now(), 1)!
+      const first = order === 'terminal' ? 1100 : order === 'first receipt after answer' ? 1350 : 1250
+      if (order === 'terminal') {
+        vi.setSystemTime(first)
+        sync([{ ...session, meta: parse(), inputRequestedAt: first }])
+      }
+      vi.setSystemTime(1200)
+      rows.push({ type: 'response_item', timestamp: iso(1200), payload: { type: 'function_call', name: 'request_user_input', call_id: 'q' } })
+      const asking = parse()
+      sync([{ ...session, meta: asking, inputRequestedAt: order === 'terminal' ? first : null }])
+      vi.setSystemTime(Math.max(first, 1201))
+      sync([{ ...session, meta: asking, inputRequestedAt: first }])
+      expect(post.mock.calls.map(([, kind]) => kind)).toEqual(['needs-input'])
+      expect(clear).not.toHaveBeenCalled()
+      if (order === 'answer and fresh receipt together') {
+        vi.setSystemTime(1350)
+        tracker.read(['c'])
+      }
+
+      // Exercise the repeat arriving before that index pass, and a fresh receipt arriving with it.
+      vi.setSystemTime(1400)
+      if (order !== 'answer and fresh receipt together') sync([{ ...session, meta: asking, inputRequestedAt: 1400 }])
+      rows.push({ type: 'response_item', timestamp: iso(1300), payload: { type: 'function_call_output', call_id: 'q' } })
+      const answered = parse()
+      vi.setSystemTime(1450)
+      sync([{ ...session, meta: answered, inputRequestedAt: 1400 }])
+      sync([{ ...session, meta: answered, inputRequestedAt: 1400 }])
+      const separate = order === 'first receipt after answer' || order === 'answer and fresh receipt together'
+      expect(post).toHaveBeenCalledTimes(separate ? 2 : 1)
+      expect(clear.mock.calls).toEqual([['c']])
+
+      if (separate) {
+        sync([{ ...session, meta: answered, inputRequestedAt: null }])
+        expect(clear.mock.calls).toEqual([['c'], ['c']])
+      }
+      vi.setSystemTime(1500)
+      sync([{ ...session, meta: answered, inputRequestedAt: 1500 }])
+      expect(post).toHaveBeenCalledTimes(separate ? 3 : 2)
+    })
+
+  it.each(['other ID', 'earlier occurrence'])('keeps a delivered question when the indexed answer is for %s', other => {
+    const { sync, post, clear } = harness()
+    const q = question('q', 1100)
+    vi.setSystemTime(1150)
+    const asking = live('c', q, 'codex', 1150)
+    sync([asking])
+    vi.setSystemTime(1300)
+    const repeat = { ...asking, inputRequestedAt: 1300 }
+    sync([repeat])
+    const answer = { sourceId: other === 'other ID' ? 'other' : 'q', requestedAt: other === 'other ID' ? 1100 : 1090, answeredAt: 1200 }
+    sync([{ ...repeat, meta: { ...asking.meta!, lastInputAnswer: answer } }])
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(clear).not.toHaveBeenCalled()
+  })
+
+  it('does not carry a superseded receipt into a different call’s later approval', () => {
+    const { sync, post, clear } = harness()
+    vi.setSystemTime(1100)
+    sync([live('c', undefined, 'codex', 1100)])
+    vi.setSystemTime(1300)
+    const next = live('c', question('second', 1250), 'codex', 1100)
+    next.meta!.lastInputAnswer = { sourceId: 'first', requestedAt: 1050, answeredAt: 1200 }
+    sync([next])
+    vi.setSystemTime(1500)
+    sync([{ ...next, inputRequestedAt: 1450 }])
+    const answered = live('c', undefined, 'codex', 1450)
+    answered.meta!.lastInputAnswer = { sourceId: 'second', requestedAt: 1250, answeredAt: 1400 }
+    answered.meta!.lastActivityAt = 1400
+    sync([answered])
+    expect(post).toHaveBeenCalledTimes(3)
+    expect(clear.mock.calls).toEqual([['c'], ['c']])
+  })
+
   it.each(['answered', 'terminal cleared', 'no answer', 'answer before signal'] as const)(
     'attributes pre-bind reads across same-turn Codex questions (%s)', mode => {
       const { sync, tracker, post } = harness()

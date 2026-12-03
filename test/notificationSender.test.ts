@@ -55,6 +55,16 @@ describe.skipIf(process.platform !== 'darwin')('private native sender transport'
     await exec(binary, ['paths'])
   })
 
+  it('posts after permission lookup only while the requesting peer is still connected', async () => {
+    const fixture = join(artifacts, 'permission')
+    await exec('/usr/bin/xcrun', ['clang', '-fobjc-arc', '-fblocks', '-Wall', '-Werror',
+      '-framework', 'Foundation', '-framework', 'AppKit', '-framework', 'UserNotifications',
+      resolve('native/notifications/transport.m'), resolve('test/fixtures/notification-permission.m'), '-o', fixture])
+    const postCount = async (peer: string) => (await exec(fixture, [peer], { timeout: 2000 })).stdout.trim()
+    expect(await postCount('departed')).toBe('0')
+    expect(await postCount('connected')).toBe('1')
+  })
+
   it('sends full content only to the authenticated helper over the socket, then unlinks it', async () => {
     const request: SenderRequest = { op: 'post', id, title: 'Example', body: 'Private\ntext 💬' }
     let file = ''

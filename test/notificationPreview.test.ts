@@ -31,6 +31,17 @@ describe('notification previews', () => {
     expect(notificationPreview('claude', text, { ...finished, at: at + 1 }, true)).toBeNull()
   })
 
+  it('uses only the matched Claude envelope when two replies lack message IDs', () => {
+    const first = '1bb7db92-05b9-42e4-b9ba-61b6b4870655'
+    const second = '6342d119-b792-4f18-a90e-af28aa3d93df'
+    const reply = (uuid: string, content: string) => ({
+      type: 'assistant', uuid, timestamp, message: { content, stop_reason: 'end_turn' }
+    })
+    const text = lines(reply(first, 'All three tests passed.'), reply(second, 'Delivery is scheduled for Friday.'))
+    expect(notificationPreview('claude', text, { ...finished, sourceId: 'id:' + second }, true))
+      .toBe('Delivery is scheduled for Friday.')
+  })
+
   it('selects the question by call ID, even at an identical timestamp, and exposes only its question string', () => {
     const tool = (id: string, question: string) => ({ type: 'tool_use', name: 'AskUserQuestion', id,
       input: { questions: [{ question, header: 'Internal label', options: [{ description: 'unrelated' }] }] } })

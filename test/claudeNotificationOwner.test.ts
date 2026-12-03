@@ -56,7 +56,8 @@ describe('ownsClaudeNotification', () => {
       await expect(ownsClaudeNotification(shell, session, root, fields(command + ' ' + session))).resolves.toBe(true)
     })
 
-  it.each(['echo claude --resume ' + session, 'node /tmp/another.js --resume ' + session, 'claude --resume different', 'claude'])(
+  it.each(['echo claude --resume ' + session, 'node /tmp/another.js --resume ' + session,
+    'claude --resume different', 'claude --resume ' + session + ' --print', 'claude'])(
     'declines a job with no session registry and no matching launch (%s)', async command => {
       await expect(ownsClaudeNotification(shell, session, root, fields(command))).resolves.toBe(false)
     })

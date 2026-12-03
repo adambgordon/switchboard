@@ -13,7 +13,7 @@ import { codexTurnBoundary, sameQuestion, type QuestionEvidence } from './notifi
 type Kind = ConversationNotificationEvent['kind']
 type Delivery =
   | { id: string; sessionId: string; kind: 'needs-input'; at: number; questionId?: string | null }
-  | { id: string; sessionId: string; kind: 'turn-finished'; at: number }
+  | { id: string; sessionId: string; kind: 'turn-finished'; at: number; sourceId?: string }
   | { id: string; sessionId: null; kind: 'test'; at: number }
 type Send = (request: SenderRequest, handoff?: PostHandoff) => Promise<NotificationPermission>
 type PendingPost = { request: Extract<SenderRequest, { op: 'post' }>; controller: AbortController }
@@ -53,8 +53,10 @@ export class DesktopNotifications {
   private readonly posts = new Map<string, PendingPost>()
   private serial: Promise<void> = Promise.resolve()
   private flushing: Promise<void> | null = null
+  private activeFlush: Promise<void> | null = null
   private checking: Promise<void> | null = null
-  private disposed = false
+  private phase: 'active' | 'draining' | 'disposed' = 'active'
+  private quitDrain?: Promise<void>
 
   constructor(
     private readonly file: string,
@@ -79,7 +81,10 @@ export class DesktopNotifications {
         if (typeof at !== 'number' || !Number.isFinite(at)) continue
         if (kind === 'test' && sessionId === null) this.delivered.set(null, { id, sessionId, kind, at })
         else if (typeof sessionId === 'string' && sessionId) {
-          if (kind === 'turn-finished') this.delivered.set(sessionId, { id, sessionId, kind, at })
+          if (kind === 'turn-finished') {
+            const sourceId = typeof d.sourceId === 'string' && d.sourceId ? d.sourceId : undefined
+            this.delivered.set(sessionId, { id, sessionId, kind, at, sourceId })
+          }
           if (kind === 'needs-input') {
             // Older ledgers stored the post time alone. Their question cannot be identified on restore.
             const questionId = d.questionId === null || (typeof d.questionId === 'string' && d.questionId.length > 0)
@@ -105,11 +110,11 @@ export class DesktopNotifications {
   }
 
   get enabled(): boolean {
-    return !!this.send && eligible('test', this.prefs) && !this.disposed
+    return !!this.send && eligible('test', this.prefs) && this.phase === 'active'
   }
 
   private publish(): void {
-    if (this.disposed) return
+    if (this.phase !== 'active') return
     this.revision++
     this.changed(this.state)
   }
@@ -124,6 +129,7 @@ export class DesktopNotifications {
   }
 
   private save(reason: 'delivery' | 'preferences' | 'retry' = 'delivery', preferences = this.prefs): boolean {
+    if (this.phase === 'disposed') return false
     const temp = this.file + '.tmp'
     try {
       writeFileSync(temp, JSON.stringify({ version: 1, preferences, delivered: [...this.delivered.values()], remove: [...this.removals] }), { mode: 0o600 })
@@ -147,7 +153,7 @@ export class DesktopNotifications {
 
   private enqueue(action: () => Promise<void>): Promise<void> {
     this.serial = this.serial.then(async () => {
-      if (this.disposed || !this.send) return
+      if (this.phase !== 'active' || !this.send) return
       try { await action() }
       catch { this.status(this.permission, 'Couldn’t reach the notification sender. Check access and try again.') }
     })
@@ -176,7 +182,7 @@ export class DesktopNotifications {
   }
 
   async update(patch: unknown): Promise<NotificationSettingsState> {
-    if (this.disposed) return this.state
+    if (this.phase !== 'active') return this.state
     const previous = this.prefs
     const next = patched(previous, patch)
     if (previous.needsInput === next.needsInput && previous.turnFinished === next.turnFinished && previous.detail === next.detail) return this.state
@@ -204,14 +210,14 @@ export class DesktopNotifications {
     const at = evidence?.at ?? Date.now()
     const entry: Delivery = kind === 'needs-input'
       ? { id, sessionId, kind, at, questionId: evidence?.sourceId ?? null }
-      : { id, sessionId, kind, at: Math.max(Date.now(), at) }
+      : { id, sessionId, kind, at, sourceId: evidence?.sourceId }
     this.add(entry, title, body)
   }
 
   /** A later rollout can identify the same question a terminal already announced. Keep its token. */
   matchedQuestion(sessionId: string, event: ConversationNotificationEvent): void {
     const entry = this.delivered.get(sessionId)
-    if (this.disposed || entry?.kind !== 'needs-input' || entry.questionId !== null || this.restored.has(entry)) return
+    if (this.phase !== 'active' || entry?.kind !== 'needs-input' || entry.questionId !== null || this.restored.has(entry)) return
     entry.questionId = event.sourceId
     entry.at = event.at
     this.save()
@@ -260,7 +266,7 @@ export class DesktopNotifications {
   }
 
   clear(ids: Iterable<string>): void {
-    if (this.disposed) return
+    if (this.phase !== 'active') return
     let dirty = false
     for (const id of ids) {
       const entry = this.delivered.get(id)
@@ -276,7 +282,7 @@ export class DesktopNotifications {
   }
 
   reconcile(index: ReadonlyMap<string, ConversationMeta>, hidden: ReadonlySet<string>, settled: boolean): void {
-    if (this.disposed) return
+    if (this.phase !== 'active') return
     const stale: string[] = []
     let identified = false
     for (const entry of this.delivered.values()) {
@@ -291,7 +297,11 @@ export class DesktopNotifications {
       if (!meta || !settled || !this.restored.has(entry)) continue
       const event = meta.notificationEvent
       if (entry.kind === 'turn-finished') {
-        if (event?.kind !== 'turn-finished' || event.at > entry.at || (meta.turnStartedAt ?? 0) > entry.at) stale.push(entry.sessionId)
+        // Older completion entries carry only the post time. New entries identify the exact event
+        // even when another turn finishes while the first one's ownership check is still running.
+        const matches = event?.kind === 'turn-finished' && (entry.sourceId === undefined
+          ? event.at <= entry.at : event.sourceId === entry.sourceId && event.at === entry.at)
+        if (!matches || (meta.turnStartedAt ?? 0) > entry.at) stale.push(entry.sessionId)
         continue
       }
       const question = event?.kind === 'needs-input' ? event : undefined
@@ -325,23 +335,29 @@ export class DesktopNotifications {
     return null
   }
 
+  private async removeBatch(): Promise<boolean> {
+    const ids = [...this.removals].slice(0, 32)
+    let permission: NotificationPermission
+    try { permission = await this.send!({ op: 'remove', ids }) }
+    catch {
+      this.status(this.permission, this.error, true)
+      return false
+    }
+    for (const id of ids) this.removals.delete(id)
+    this.status(permission, this.error, false)
+    this.save()
+    return true
+  }
+
   private flush(): Promise<void> {
     if (this.flushing) return this.flushing
-    if (!this.send || this.disposed || (!this.posts.size && !this.removals.size)) return Promise.resolve()
+    if (!this.send || this.phase !== 'active' || (!this.posts.size && !this.removals.size)) return Promise.resolve()
     const run = this.enqueue(async () => {
+      this.activeFlush = run
       try {
-        while (!this.disposed && (this.removals.size || this.posts.size)) {
+        while (this.phase === 'active' && (this.removals.size || this.posts.size)) {
           if (this.removals.size) {
-            const ids = [...this.removals].slice(0, 32)
-            let permission: NotificationPermission
-            try { permission = await this.send!({ op: 'remove', ids }) }
-            catch {
-              this.status(this.permission, this.error, true)
-              return
-            }
-            for (const id of ids) this.removals.delete(id)
-            this.status(permission, this.error, false)
-            this.save()
+            if (!await this.removeBatch()) return
             continue
           }
           const { request: post, controller } = this.posts.values().next().value!
@@ -362,6 +378,7 @@ export class DesktopNotifications {
           }
         }
       } finally {
+        this.activeFlush = null
         this.flushing = null
       }
     })
@@ -369,10 +386,33 @@ export class DesktopNotifications {
     return run
   }
 
-  dispose(): void {
-    this.disposed = true
-    if (!this.posts.size) return
-    for (const entry of this.delivered.values()) if (this.posts.has(entry.id)) this.forget(entry)
-    this.save()
+  private async withdrawAtQuit(): Promise<void> {
+    // A remove must follow an already handed-off post. An unrelated status or authorization
+    // request can wait on a system dialog and has no bearing on a withdrawal.
+    if (this.activeFlush) await this.activeFlush
+    while (this.phase === 'draining' && this.removals.size) {
+      if (!await this.removeBatch()) return
+    }
+  }
+
+  dispose(graceMs = 0): Promise<void> | undefined {
+    if (this.phase !== 'active') return this.quitDrain
+    this.phase = 'draining'
+    if (this.posts.size) {
+      for (const entry of this.delivered.values()) if (this.posts.has(entry.id)) this.forget(entry)
+      this.save()
+    }
+    if (!graceMs || !this.send || !this.removals.size) {
+      this.phase = 'disposed'
+      return
+    }
+    let timer: ReturnType<typeof setTimeout>
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, graceMs) })
+    this.quitDrain = Promise.race([this.withdrawAtQuit(), deadline]).finally(() => {
+      clearTimeout(timer)
+      this.phase = 'disposed'
+      this.quitDrain = undefined
+    })
+    return this.quitDrain
   }
 }

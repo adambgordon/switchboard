@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { NavigationCoordinator, type NavigationHost } from '../src/main/navigation'
 import { NotificationRestore } from '../src/main/notificationRestore'
-import { activateNavigation, finishNavigation } from '../src/renderer/lib/navigationActivation'
+import { activateNavigation, applyNotificationLanding, finishNavigation, WindowVisits } from '../src/renderer/lib/navigationActivation'
+import { NO_PICKS, togglePick } from '../src/renderer/lib/railSelection'
+import { NO_SELECTION, toggleSelected } from '../src/renderer/lib/tabSelection'
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from '../src/shared/navigation'
 
 const v = (sessionId: string, view: NavigationVisit['view'] = 'transcript'): NavigationVisit => ({ sessionId, view })
@@ -100,6 +102,50 @@ describe('NavigationCoordinator', () => {
     expect(h.focuses).toEqual([1])
   })
 
+  it('opens a separate chooser without turning a replay fallback into a visit or accepting an older activation', async () => {
+    const h = harness(async () => false)
+    const source = new WindowVisits()
+    const hidden = new Set<string>()
+    const report = (visit: NavigationVisit) => {
+      const record = source.report(visit, hidden)
+      if (record !== undefined) h.nav.report(1, visit, record, source.revision)
+    }
+    const acknowledge = (visit: NavigationVisit) => {
+      source.acknowledge(visit)
+      h.nav.complete(1, h.commands.at(-1)!.command.requestId, visit)
+    }
+    h.owners.set('B', 1)
+    h.owners.set('C', 1)
+    h.nav.focused(1)
+    report(v('A')); report(v('B', 'terminal')); report(v('C'))
+    h.nav.go(1, -1)
+    await flush()
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', view: 'transcript' })
+    acknowledge(v('B'))
+
+    h.nav.reveal(1, 'A', 'persistent', 'notification')
+    const older = h.commands.at(-1)!.command
+    source.begin('new-window')
+    h.nav.intent(1, source.revision)
+    report(v('B'))
+    expect(source.revision).toBeGreaterThan(older.targetRevision)
+    expect(h.cancels).toEqual([[1, older.requestId]])
+    h.nav.complete(1, older.requestId, v('A'))
+    expect(h.nav.state.entries).toEqual([v('A'), v('B', 'terminal'), v('C')])
+
+    h.nav.report(2, null, false)
+    h.nav.focused(2)
+    h.nav.go(2, -1)
+    await flush()
+    acknowledge(v('B'))
+    h.nav.go(1, 1)
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'C', kind: 'replay' })
+
+    // An explicit visit in this window must still record the displayed fallback.
+    source.begin(null)
+    expect(source.report(v('B'), hidden)).toBe(true)
+  })
+
   it('keeps a zero-window click pending until its new destination has first painted', () => {
     const h = harness()
     const restore = new NotificationRestore()
@@ -134,26 +180,30 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.entries).toEqual([v('new')])
   })
 
-  it('clears a manual unread override only for the committed notification conversation', () => {
+  it.each(['sidebar', 'tabs'])('clears %s picks and the unread override only when a banner visit commits', (group) => {
     const h = harness()
     h.seed()
-    h.nav.reveal(2, 'A', 'persistent', 'notification')
+    h.nav.reveal(1, 'C', 'persistent', 'notification')
     const command = h.commands[0].command
-    const unread = new Set(['A', 'B'])
+    const unread = new Set(['B', 'C'])
+    let rail = group === 'sidebar' ? togglePick(NO_PICKS, 'A', 'B') : NO_PICKS
+    let tabs = group === 'tabs' ? toggleSelected(NO_SELECTION, 0, 'A', 'B') : NO_SELECTION
     const acked: string[] = []
     const commit = (visit: NavigationVisit, cmd = command) => {
       const read = finishNavigation(cmd, visit, true, () => acked.push(visit.sessionId))
-      if (read !== undefined) unread.delete(read)
+      applyNotificationLanding(read, next => { tabs = next }, next => { rail = next }, id => unread.delete(id))
     }
     commit(v('B'))
     expect(acked).toEqual([])
-    expect([...unread]).toEqual(['A', 'B'])
-    commit(v('A'))
-    expect(acked).toEqual(['A'])
-    expect([...unread]).toEqual(['B'])
     commit(v('B'), { ...command, kind: 'visit', sessionId: 'B' })
     commit(v('B'), { ...command, kind: 'replay', sessionId: 'B' })
-    expect(acked).toEqual(['A', 'B', 'B'])
+    expect(acked).toEqual(['B', 'B'])
+    expect([...(group === 'sidebar' ? rail : tabs).ids]).toEqual(['A', 'B'])
+    expect([...unread]).toEqual(['B', 'C'])
+    commit(v('C'))
+    expect(acked).toEqual(['B', 'B', 'C'])
+    expect(rail.ids.size).toBe(0)
+    expect(tabs.ids.size).toBe(0)
     expect([...unread]).toEqual(['B'])
   })
 

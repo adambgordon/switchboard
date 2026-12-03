@@ -24,6 +24,7 @@ import { installAppMenu } from './menu'
 import { loadWindowState, saveWindowState, resolvePlacement } from './windowState'
 import { trafficLightPositionFor } from './trafficLights'
 import { wireWindowFocus } from './windowFocus'
+import { beforeQuit } from './quit'
 import { IPC, type WindowInit } from '../shared/types'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -297,12 +298,13 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => {
+const QUIT_WITHDRAWAL_GRACE_MS = 1500
+app.on('before-quit', beforeQuit(() => {
   appQuitting = true
   flushTabWorkspace()
   flushMetaStore()
-  disposeIpc()
-})
+  return disposeIpc(QUIT_WITHDRAWAL_GRACE_MS)
+}, () => app.quit()))
 
 // Runs after before-quit, which has already signaled every terminal of both agents to end.
 app.on('will-quit', () => applyStagedAtQuit(killUpdateBuild))

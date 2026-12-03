@@ -234,6 +234,128 @@ describe('desktop notification delivery', () => {
     expect(second.service.claim(id)).toBeNull()
   })
 
+  it('quits immediately with no withdrawals and drops only the still-queued posts', async () => {
+    let finish!: (permission: NotificationPermission) => void
+    const { service, requests, posts } = desktop(r => r.op === 'status'
+      ? new Promise(resolve => { finish = resolve }) : Promise.resolve('authorized'))
+    await service.update({ needsInput: true })
+    service.post('survives', 'needs-input', 'first', '')
+    await settle()
+    void service.settings()
+    await settle()
+    service.post('unsent', 'needs-input', 'second', '')
+    expect(service.dispose(1500)).toBeUndefined()
+    finish('authorized')
+    await settle()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'status'])
+    expect(JSON.parse(readFileSync(file, 'utf8')).delivered).toEqual([expect.objectContaining({ sessionId: 'survives' })])
+    const restored = desktop()
+    expect(restored.service.claim(posts()[0].id)?.sessionId).toBe('survives')
+    await settle()
+    expect(restored.requests).toEqual([{ op: 'remove', ids: [posts()[0].id] }])
+  })
+
+  it('withdraws a committed privacy change at quit even while an unrelated status check stays blocked', async () => {
+    let releaseStatus!: (permission: NotificationPermission) => void
+    const { service, requests, posts } = desktop(r => r.op === 'status'
+      ? new Promise(resolve => { releaseStatus = resolve }) : Promise.resolve('authorized'))
+    await service.update({ needsInput: true, detail: 'preview' })
+    service.post('delivered', 'needs-input', 'first', 'private')
+    await settle()
+    const id = posts()[0].id
+    void service.settings()
+    await settle()
+    const edit = service.update({ detail: 'generic' })
+    service.post('unrelated', 'needs-input', 'second', '')
+    const quit = service.dispose(1500)
+    expect(quit).toBeInstanceOf(Promise)
+    expect(service.dispose(1500)).toBe(quit)
+    try {
+      await quit
+      expect(requests).toEqual([{ op: 'authorize' }, { op: 'post', id, title: 'first', body: 'private' },
+        { op: 'status' }, { op: 'remove', ids: [id] }])
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ preferences: { detail: 'generic' }, delivered: [], remove: [] })
+    } finally {
+      releaseStatus('authorized')
+      await edit
+    }
+  })
+
+  it('withdraws a handed-off post only after the outstanding post has finished', async () => {
+    let respond!: (permission: NotificationPermission) => void
+    const { service, posts, requests } = desktop(r => r.op === 'post'
+      ? new Promise(resolve => { respond = resolve }) : Promise.resolve('authorized'))
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'first', '')
+    await settle()
+    service.clear(['one'])
+    const quit = service.dispose(1500)
+    await settle()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post'])
+    respond('authorized')
+    await quit
+    expect(requests.at(-1)).toEqual({ op: 'remove', ids: [posts()[0].id] })
+    const restored = desktop()
+    await settle()
+    expect(restored.requests).toEqual([])
+  })
+
+  it.each(['post', 'remove'] as const)('keeps the persisted retry when a blocked %s exceeds the quit deadline', async blocked => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let release!: (permission: NotificationPermission) => void
+    try {
+      const { service, posts, requests } = desktop(r => r.op === blocked
+        ? new Promise(resolve => { release = resolve }) : Promise.resolve('authorized'))
+      await service.update({ turnFinished: true })
+      service.post('old', 'turn-finished', 'old', '')
+      await settle()
+      const id = posts()[0].id
+      service.clear(['old'])
+      await settle()
+      const quit = service.dispose(25)
+      expect(quit).toBeInstanceOf(Promise)
+      const finished = vi.fn()
+      void quit!.then(finished)
+      await vi.advanceTimersByTimeAsync(24)
+      expect(finished).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(finished).toHaveBeenCalledOnce()
+      expect(requests.filter(r => r.op === 'remove')).toHaveLength(blocked === 'remove' ? 1 : 0)
+      expect(JSON.parse(readFileSync(file, 'utf8')).remove).toEqual([id])
+      const restored = desktop()
+      await settle()
+      expect(restored.requests).toEqual([{ op: 'remove', ids: [id] }])
+      restored.service.post('new', 'turn-finished', 'after restart', '')
+      await settle()
+      const saved = readFileSync(file, 'utf8')
+      release('authorized')
+      await settle()
+      expect(readFileSync(file, 'utf8')).toBe(saved)
+      expect(requests.filter(r => r.op === 'remove')).toHaveLength(blocked === 'remove' ? 1 : 0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps all 256 delivered routes and withdraws precisely the oldest when adding the 257th', async () => {
+    const { service, posts, requests } = desktop()
+    await service.update({ turnFinished: true })
+    const sessions = Array.from({ length: 257 }, (_, i) => 'session-' + i)
+    for (const session of sessions.slice(0, 256)) service.post(session, 'turn-finished', session, '')
+    await settle()
+    expect(posts().map(p => p.title)).toEqual(sessions.slice(0, 256))
+    expect(requests.filter(r => r.op === 'remove')).toEqual([])
+    service.post(sessions[256], 'turn-finished', sessions[256], '')
+    await settle()
+    const ids = posts().map(p => p.id)
+    expect(ids).toHaveLength(257)
+    expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [ids[0]] }])
+    service.dispose()
+    const restored = desktop()
+    expect(ids.map(id => restored.service.claim(id)?.sessionId)).toEqual([undefined, ...sessions.slice(1)])
+    await settle()
+  })
+
   it('clears a withdrawal error after Check access succeeds with both kinds disabled', async () => {
     let fail = true
     const { service, requests } = desktop(async r => {
@@ -346,6 +468,63 @@ describe('desktop notification delivery', () => {
     expect(restored.requests).toEqual([{ op: 'remove', ids: [posts()[3].id] }])
     restored.service.reconcile(index, new Set(['hidden']), true)
     expect(posts().map(p => restored.service.claim(p.id)?.sessionId)).toEqual([undefined, undefined, 'current', undefined, undefined])
+    await settle()
+  })
+
+  it.each([
+    ['unchanged', 'first', 1100, true],
+    ['newer before dispatch', 'second', 1400, false],
+    ['different ID at the same time', 'second', 1100, false],
+    ['reused ID with an earlier time', 'first', 1050, false]
+  ] as const)('restores the completion identified before a delayed ownership check (%s)', async (_case, sourceId, at, keep) => {
+    const { service, posts } = desktop()
+    await service.update({ turnFinished: true, detail: 'preview' })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    let prove!: (value: boolean) => void
+    const tracker = trackerFor(service, () => new Promise(resolve => { prove = resolve }))
+    const completion = (id: string, time: number) => ({
+      ...extractTurnState(JSON.stringify({ type: 'assistant', timestamp: new Date(time).toISOString(),
+        message: { id, role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done' }] } })),
+      agent: 'claude', sessionId: 'one'
+    }) as ConversationMeta
+    try {
+      tracker.sync([], new Set(), service.state.preferences)
+      clock.mockReturnValue(1100)
+      tracker.sync([{ ptyId: 'terminal', sessionId: 'one', startedAt: 1000, agent: 'claude',
+        inputRequestedAt: null, meta: completion('first', 1100) }], new Set(), service.state.preferences)
+      expect(posts()).toEqual([])
+      clock.mockReturnValue(1500)
+      prove(true)
+      await settle()
+      const id = posts()[0].id
+      expect(JSON.parse(readFileSync(file, 'utf8')).delivered[0]).toMatchObject({ id, at: 1100, sourceId: 'id:first' })
+      tracker.dispose()
+      service.dispose()
+      const restored = desktop()
+      restored.service.reconcile(new Map([['one', completion(sourceId, at)]]), new Set(), true)
+      await settle()
+      expect(restored.requests).toEqual(keep ? [] : [{ op: 'remove', ids: [id] }])
+      expect(restored.service.claim(id)?.sessionId).toBe(keep ? 'one' : undefined)
+      await settle()
+    } finally {
+      tracker.dispose()
+      clock.mockRestore()
+    }
+  })
+
+  it('uses the legacy post-time comparison when restoring completions saved without a source ID', async () => {
+    const before = '00000000-0000-4000-8000-000000000001'
+    const after = '00000000-0000-4000-8000-000000000002'
+    writeFileSync(file, JSON.stringify({ version: 1, preferences: { turnFinished: true },
+      delivered: [{ id: before, sessionId: 'before', kind: 'turn-finished', at: 1500 },
+        { id: after, sessionId: 'after', kind: 'turn-finished', at: 1500 }], remove: [] }))
+    const { service, requests } = desktop()
+    const completion = (at: number) => ({ notificationEvent: { kind: 'turn-finished', sourceId: 'id:done', at } }) as ConversationMeta
+    service.reconcile(new Map([['before', completion(1400)], ['after', completion(1600)]]), new Set(), true)
+    await settle()
+    expect(requests).toEqual([{ op: 'remove', ids: [after] }])
+    expect(service.claim(before)?.sessionId).toBe('before')
+    expect(service.claim(after)).toBeNull()
     await settle()
   })
 

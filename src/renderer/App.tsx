@@ -127,7 +127,7 @@ import { useWindowFocus } from './lib/useWindowFocus'
 import { useTranscript } from './lib/useTranscript'
 import { transcriptRevision, type CachedTranscript } from './lib/transcriptCache'
 import { useAppNavigation } from './lib/useAppNavigation'
-import { activateNavigation } from './lib/navigationActivation'
+import { activateNavigation, applyNotificationLanding } from './lib/navigationActivation'
 import type { ConversationView, NavigationCommand } from '@shared/navigation'
 import { useTheme } from './lib/useTheme'
 import { useDotColor } from './lib/useDotColor'
@@ -971,10 +971,7 @@ export default function App() {
     if (tabId) recentRef.current = touchRecent(recentRef.current, tabId)
     const view = id && findPriorTerminalIdsRef.current.has(id) ? 'terminal' : focusedView.view
     const read = reportNavigation(id ? { sessionId: id, view } : null, focusedView.terminalAt === 'here')
-    if (read !== undefined) {
-      setTabSelection(selectOnly())
-      markReadIfLinked(read)
-    }
+    applyNotificationLanding(read, setTabSelection, setRailPicks, markReadIfLinked)
   })
 
   // THE composition of liveness for one session, hoisted so every surface reading it reads the same
@@ -1594,7 +1591,7 @@ export default function App() {
   // is the head pencil's, which means where the user is — as ⇧⌘N does.
   const newInWindow = useCallback(
     (root: string | null, agent?: AgentKind) => {
-      beginVisit()
+      beginVisit('new-window')
       window.api.openNewWindow(root ?? focusedPreselect(), agent)
     },
     [beginVisit, focusedPreselect]

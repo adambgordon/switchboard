@@ -35,7 +35,7 @@ interface Session {
   seenThrough: number
   wasVisible: boolean
   runtimeAt: number | null
-  hadRuntime: boolean
+  lastReceiptAt: number | null
   unconfirmedInputAt?: number
   answered?: { through: number; at: number; sourceId?: string }
   newestAt: number
@@ -112,7 +112,7 @@ export class NotificationTracker {
         if (state) this.withdraw(state)
         state = {
           id: pty.sessionId, startedAt: pty.startedAt, seenThrough: corrected ? now : 0, wasVisible: false,
-          runtimeAt: null, hadRuntime: false, newestAt: -Infinity, keysAtNewest: new Set()
+          runtimeAt: null, lastReceiptAt: null, newestAt: -Infinity, keysAtNewest: new Set()
         }
         this.sessions.set(pty.ptyId, state)
       }
@@ -175,24 +175,38 @@ export class NotificationTracker {
     if (meta && (meta.sessionId !== state.id || meta.agent !== pty.agent || meta.provisional || meta.codexSubagent)) {
       state.current = undefined
       state.runtimeAt = null
-      state.hadRuntime = false
+      state.lastReceiptAt = null
       this.withdraw(state)
       return
     }
     const parsed = meta?.notificationEvent
-    if (state.hadRuntime && pty.inputRequestedAt === null && state.current?.kind === 'needs-input') {
-      // Explicit input cleared the PTY signal. A delayed rollout of that question can still arrive.
-      state.answered = { through: Date.now(), at: state.current.at, sourceId: state.current.sourceId }
-      this.withdraw(state)
-      state.current = undefined
-    }
-    state.hadRuntime = pty.agent === 'codex' && pty.inputRequestedAt !== null
-    const boundary = codexTurnBoundary(meta)
     const answer = meta?.lastInputAnswer
-    const runtime = pty.agent === 'codex' && pty.inputRequestedAt !== null &&
-      pty.inputRequestedAt >= boundary && pty.inputRequestedAt > (state.answered?.through ?? 0) &&
-      inputRequestedAt(meta, pty.inputRequestedAt) === pty.inputRequestedAt
-    state.runtimeAt = runtime ? state.runtimeAt ?? unconfirmedAt ?? pty.inputRequestedAt : null
+    const receipt = pty.agent === 'codex' ? pty.inputRequestedAt : null
+    if (state.current?.kind === 'needs-input') {
+      let through: number | undefined
+      if (state.lastReceiptAt !== null && receipt === null) through = Date.now()
+      else if (answer && answer.sourceId === state.current.sourceId && answer.requestedAt === state.current.at &&
+        state.runtimeAt !== null && state.runtimeAt <= answer.answeredAt) {
+        // Repeats already seen while this call was pending belong to the answered episode.
+        // A receipt first seen with the answer can still be a later approval.
+        through = Math.max(answer.answeredAt, state.lastReceiptAt ?? 0)
+      }
+      if (through !== undefined) {
+        state.answered = { through, at: state.current.at, sourceId: state.current.sourceId }
+        state.current = undefined
+        state.runtimeAt = null
+      }
+    }
+    state.lastReceiptAt = receipt
+    const boundary = codexTurnBoundary(meta)
+    if (receipt === null || receipt < boundary || receipt <= (state.answered?.through ?? 0)) state.runtimeAt = null
+    else {
+      const first = state.runtimeAt ?? unconfirmedAt ?? receipt
+      // The transcript can identify this prompt after its first terminal receipt. Keep that receipt
+      // even while the structured call's newer timestamp drives the liveness dot.
+      const matchesCall = parsed?.kind === 'needs-input' && sameQuestion({ at: first }, parsed, boundary, answer)
+      state.runtimeAt = matchesCall || inputRequestedAt(meta, receipt) === receipt ? first : null
+    }
     // A newer receipt can be a repeat of an OSC already superseded by the indexed turn boundary.
     const runtimeAt = state.runtimeAt !== null && state.runtimeAt >= boundary ? state.runtimeAt : null
     let question = parsed?.kind === 'needs-input' ? parsed : undefined

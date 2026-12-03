@@ -1424,10 +1424,10 @@ export function registerIpc(): void {
   }, LIVE_TICK_MS)
 }
 
-export function disposeIpc(): void {
+export function disposeIpc(withdrawalGraceMs = 0): Promise<void> | undefined {
   notificationTracker?.dispose()
   notificationTracker = null
-  desktopNotifications?.dispose()
+  const withdrawals = desktopNotifications?.dispose(withdrawalGraceMs)
   pendingNotificationVisit = null
   updateChecks.dispose()
   powerMonitor.off('resume', onUpdateCheckWake)
@@ -1445,4 +1445,5 @@ export function disposeIpc(): void {
   pendingSnapshots.clear()
   mgr?.killAll()
   mgr = null
+  return withdrawals
 }
