@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import type { NotificationPreferences, NotificationSettingsState } from '@shared/notifications'
 import { newestRevision } from '../lib/snapshotSync'
 
 const EVENTS = [
-  { key: 'needsInput', label: 'Needs input' },
-  { key: 'turnFinished', label: 'Turn finished' }
+  {
+    key: 'needsInput', label: 'Needs input',
+    description: 'Get a banner for questions from either agent, plan approvals in Claude Code, and approval requests in Codex.'
+  },
+  {
+    key: 'turnFinished', label: 'Turn finished',
+    description: 'Get a banner when Claude Code or Codex finishes its reply.'
+  }
 ] as const
 
 const ON_OFF = [{ value: true, label: 'On' }, { value: false, label: 'Off' }] as const
@@ -14,14 +20,15 @@ const DETAILS = [
   { value: 'preview', label: 'Message preview' }
 ] as const
 
-function Choices<T extends string | boolean>({ label, options, selected, choose }: {
+function Choices<T extends string | boolean>({ label, describedBy, options, selected, choose }: {
   label: string
+  describedBy: string
   options: readonly { value: T; label: string }[]
   selected: T
   choose: (value: T) => void
 }) {
   return (
-    <div className="sb-seg sb-notification-choices" role="radiogroup" aria-label={label}>
+    <div className="sb-seg sb-notification-choices" role="radiogroup" aria-label={label} aria-describedby={describedBy}>
       {options.map(({ value, label: text }) => (
         <label key={String(value)} className={`sb-seg-btn${selected === value ? ' active' : ''}`}>
           <input type="radio" name={label} checked={selected === value}
@@ -31,12 +38,6 @@ function Choices<T extends string | boolean>({ label, options, selected, choose 
       ))}
     </div>
   )
-}
-
-const DETAIL_HINT: Record<NotificationPreferences['detail'], string> = {
-  generic: 'Show the agent and event only.',
-  title: 'Include the conversation title.',
-  preview: 'Include the conversation title and an excerpt of the question or final reply when available.'
 }
 
 function accessHint(permission: NotificationSettingsState['permission']) {
@@ -106,22 +107,32 @@ export default function NotificationSettings() {
       <div className="sb-setting-title" id="sb-notifications-title">Notifications</div>
       {prefs && <>
         <div className="sb-setting-desc">Get macOS notifications for Switchboard terminals you aren’t viewing.</div>
-        {EVENTS.map(({ key, label }) => (
-          <div className="sb-notification-row" key={key}>
-            <span>{label}</span>
-            <Choices label={label} options={ON_OFF} selected={prefs[key]}
-              choose={(value) => void request({ [key]: value })} />
-          </div>
+        {EVENTS.map(({ key, label, description }) => (
+          <Fragment key={key}>
+            <div className="sb-notification-row">
+              <span>{label}</span>
+              <Choices label={label} describedBy={`sb-notification-${key}-desc`} options={ON_OFF} selected={prefs[key]}
+                choose={(value) => void request({ [key]: value })} />
+            </div>
+            <div className="sb-setting-desc" id={`sb-notification-${key}-desc`}>{description}</div>
+          </Fragment>
         ))}
-        <div className="sb-setting-desc">
-          Needs input covers questions and plan approvals in Claude Code, plus Codex questions and approval requests.
-          Other Claude Code tool approvals appear only in the terminal.
-        </div>
         <div className="sb-notification-label">Banner detail</div>
-        <Choices label="Banner detail" options={DETAILS} selected={prefs.detail}
+        <Choices label="Banner detail" describedBy="sb-banner-example sb-banner-privacy" options={DETAILS} selected={prefs.detail}
           choose={(detail) => void request({ detail })} />
-        <div className="sb-setting-desc">
-          {DETAIL_HINT[prefs.detail]} macOS controls what appears on the lock screen.
+        <div className="sb-setting-desc" id="sb-banner-example">
+          <div>Example banner</div>
+          <div className="sb-beta-callout">
+            <div>
+              <strong>Codex needs input</strong>
+              {prefs.detail !== 'generic' && <div>Calendar export</div>}
+              {prefs.detail === 'preview' && <div>Should the export include all-day events?</div>}
+            </div>
+          </div>
+        </div>
+        <div className="sb-setting-desc" id="sb-banner-privacy">
+          {prefs.detail === 'preview' && 'Previews include an excerpt of the question or final reply when available. '}
+          macOS controls what appears on the lock screen.
         </div>
       </>}
       {enabled && state && <div className="sb-setting-desc">{accessHint(state.permission)}</div>}
