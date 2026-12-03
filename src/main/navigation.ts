@@ -26,6 +26,9 @@ interface PendingNavigation {
 /** Main owns the cursor and native focus; window snapshots are routing data, not separate histories. */
 export class NavigationCoordinator {
   private history: NavigationHistory = EMPTY_HISTORY
+  // Rapid steps advance the shared cursor immediately. Keep the position the user actually
+  // reached until a visit commits, even if a handoff is retried or superseded.
+  private replayOrigin?: Pick<NavigationHistory, 'cursor' | 'away'>
   private readonly windows = new Map<number, NavigationVisit | null>()
   private readonly revisions = new Map<number, number>()
   private activeWindow: number | null = null
@@ -96,6 +99,7 @@ export class NavigationCoordinator {
   }
 
   private record(visit: NavigationVisit | null): void {
+    this.replayOrigin = undefined
     this.commit(historyReducer(this.history, visit ? { type: 'visit', visit } : { type: 'home' }))
   }
 
@@ -134,9 +138,14 @@ export class NavigationCoordinator {
     if (pending) this.host.cancel(pending.target, pending.command.requestId)
   }
 
-  intent(windowId: number, revision: number): void {
+  intent(windowId: number, revision: number, opensWindow = false): void {
     this.revisions.set(windowId, revision)
     this.interrupt()
+    if (opensWindow && this.replayOrigin) {
+      const origin = this.replayOrigin
+      this.replayOrigin = undefined
+      this.commit({ ...this.history, ...origin })
+    }
   }
 
   go(requester: number, direction: -1 | 1): void {
@@ -146,6 +155,7 @@ export class NavigationCoordinator {
       if (next === state) return
       const visit = next.entries[next.cursor]
       if (!this.unreachable(visit.sessionId)) {
+        this.replayOrigin ??= { cursor: this.history.cursor, away: this.history.away }
         this.commit(next)
         this.start(requester, visit.sessionId, 'preview', visit.view, 'replay')
         return
@@ -208,7 +218,8 @@ export class NavigationCoordinator {
       return
     }
     this.windows.set(windowId, visit)
-    if (pending.command.kind !== 'replay') this.record(visit)
+    if (pending.command.kind === 'replay') this.replayOrigin = undefined
+    else this.record(visit)
     // A fallback to Formatted does not rewrite the historical Terminal visit or truncate Forward.
     pending.focusing = true
     if (this.activeWindow === windowId) this.pending = null
@@ -261,7 +272,10 @@ export class NavigationCoordinator {
     if (visit?.sessionId !== from) return
     this.windows.set(windowId, { ...visit, sessionId: to })
     if (this.activeWindow === windowId) {
-      this.commit(historyReducer(this.history, { type: 'retarget', from, to }))
+      // Correct the displayed conversation while a different history stop is still opening.
+      const displayed = this.replayOrigin ? { ...this.history, ...this.replayOrigin } : this.history
+      const next = historyReducer(displayed, { type: 'retarget', from, to })
+      if (next !== displayed) this.commit({ ...this.history, entries: next.entries })
     }
   }
 }

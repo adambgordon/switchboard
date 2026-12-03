@@ -21,6 +21,13 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
+function pendingPermission() {
+  let resolve!: (permission: NotificationPermission) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<NotificationPermission>((yes, no) => { resolve = yes; reject = no })
+  return { promise, resolve, reject }
+}
+
 function desktop(send?: (request: SenderRequest) => Promise<NotificationPermission>) {
   const requests: SenderRequest[] = []
   const changed = vi.fn()
@@ -298,6 +305,211 @@ describe('desktop notification delivery', () => {
     const restored = desktop()
     await settle()
     expect(restored.requests).toEqual([])
+  })
+
+  it.each(['live', 'quit'] as const)('withdraws a delivered preview before an unrelated post acknowledges (%s)', async mode => {
+    const held = pendingPermission()
+    const { service, posts, requests } = desktop(r => r.op === 'post' && r.title === 'B'
+      ? held.promise : Promise.resolve('authorized'))
+    await service.update({ needsInput: true, turnFinished: true, detail: 'preview' })
+    service.post('A', 'needs-input', 'A', 'sensitive')
+    service.post('B', 'turn-finished', 'B', '')
+    await settle()
+    const [a, b] = posts().map(p => p.id)
+    const edit = service.update({ needsInput: false })
+    const quit = mode === 'quit' ? service.dispose(1500) : undefined
+    const ready = vi.fn()
+    void Promise.all([edit, quit]).then(ready)
+    try {
+      await settle()
+      expect(ready).toHaveBeenCalledOnce()
+      expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [a] }])
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ remove: [], delivered: [{ id: b }] })
+    } finally {
+      held.resolve('authorized')
+      await Promise.all([edit, quit])
+    }
+    await settle()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'post', 'remove'])
+    service.dispose()
+    expect(desktop().service.claim(b)?.sessionId).toBe('B')
+    await settle()
+  })
+
+  it('wakes a batch blocked on one posted ID, then retries only that ID after the quit deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const held = pendingPermission()
+    try {
+      const { service, posts, requests } = desktop(r => r.op === 'post' && r.title === 'B'
+        ? held.promise : Promise.resolve('authorized'))
+      await service.update({ needsInput: true, turnFinished: true })
+      service.post('A', 'needs-input', 'A', '')
+      service.post('C', 'needs-input', 'C', '')
+      service.post('B', 'turn-finished', 'B', '')
+      await settle()
+      const [a, c, b] = posts().map(p => p.id)
+      service.clear(['B'])
+      await settle()
+      expect(requests.filter(r => r.op === 'remove')).toEqual([])
+      service.clear(['A', 'C'])
+      await settle()
+      expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [a, c] }])
+      expect(JSON.parse(readFileSync(file, 'utf8')).remove).toEqual([b])
+      const quit = service.dispose(25)
+      await vi.advanceTimersByTimeAsync(25)
+      await quit
+      const restored = desktop()
+      await settle()
+      expect(restored.requests).toEqual([{ op: 'remove', ids: [b] }])
+      restored.service.post('new', 'needs-input', 'New', '')
+      await settle()
+      const saved = readFileSync(file, 'utf8')
+      held.resolve('authorized')
+      await settle()
+      expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [a, c] }])
+      expect(readFileSync(file, 'utf8')).toBe(saved)
+    } finally {
+      held.resolve('authorized')
+      vi.useRealTimers()
+    }
+  })
+
+  it('holds the latest replacement behind a failed removal until a single successful retry', async () => {
+    const first = pendingPermission()
+    const retry = pendingPermission()
+    let attempts = 0
+    const { service, posts, requests } = desktop(r => r.op === 'remove'
+      ? (++attempts === 1 ? first : retry).promise : Promise.resolve('authorized'))
+    await service.update({ needsInput: true })
+    service.post('same', 'needs-input', 'Old', '')
+    await settle()
+    const old = posts()[0].id
+    service.post('same', 'needs-input', 'Superseded', '')
+    await settle()
+    service.post('same', 'needs-input', 'Latest', '')
+    await settle()
+    expect(posts().map(p => p.title)).toEqual(['Old'])
+    first.reject(Error('offline'))
+    await settle()
+    expect(service.state.error).toMatch(/clear a banner/)
+    expect(attempts).toBe(1)
+    expect(JSON.parse(readFileSync(file, 'utf8')).remove).toEqual([old])
+    const checks = Promise.all([service.settings(true), service.settings(true)])
+    await settle()
+    expect(attempts).toBe(2)
+    expect(posts().map(p => p.title)).toEqual(['Old'])
+    retry.resolve('authorized')
+    await checks
+    await settle()
+    expect(posts().map(p => p.title)).toEqual(['Old', 'Latest'])
+    expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [old] }, { op: 'remove', ids: [old] }])
+    expect(service.state.error).toBeNull()
+  })
+
+  it('does not retry a failed withdrawal just because an unrelated post finishes', async () => {
+    const held = pendingPermission()
+    let offline = true
+    const { service, posts, requests } = desktop(async r => {
+      if (r.op === 'post' && r.title === 'B') return held.promise
+      if (r.op === 'remove' && offline) throw Error('offline')
+      return 'authorized'
+    })
+    await service.update({ needsInput: true, turnFinished: true })
+    service.post('A', 'needs-input', 'A', '')
+    service.post('B', 'turn-finished', 'B', '')
+    await settle()
+    service.post('C', 'turn-finished', 'C', '')
+    service.clear(['A'])
+    await settle()
+    expect(service.state.error).toMatch(/clear a banner/)
+    const a = posts()[0].id
+    held.resolve('authorized')
+    await settle()
+    expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [a] }])
+    expect(posts().map(p => p.title)).toEqual(['A', 'B'])
+    expect(JSON.parse(readFileSync(file, 'utf8')).remove).toEqual([a])
+    offline = false
+    await service.settings(true)
+    await settle()
+    expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [a] }, { op: 'remove', ids: [a] }])
+    expect(posts().map(p => p.title)).toEqual(['A', 'B', 'C'])
+    expect(service.state.error).toBeNull()
+  })
+
+  it.each(['status first', 'remove first'] as const)('keeps the explicit access result when status and removal overlap (%s)', async order => {
+    const status = pendingPermission()
+    const removal = pendingPermission()
+    const { service, posts, requests } = desktop(r => r.op === 'status' ? status.promise
+      : r.op === 'remove' ? removal.promise : Promise.resolve('authorized'))
+    await service.update({ needsInput: true, detail: 'preview' })
+    service.post('one', 'needs-input', 'Question', 'private')
+    await settle()
+    const first = order === 'status first' ? service.settings(true) : service.update({ detail: 'generic' })
+    await settle()
+    const second = order === 'status first' ? service.update({ detail: 'generic' }) : service.settings(true)
+    try {
+      await settle()
+      expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [posts()[0].id] }])
+      expect(requests.filter(r => r.op === 'status')).toHaveLength(1)
+      if (order === 'status first') {
+        removal.resolve('notDetermined')
+        await settle()
+        expect(service.state.permission).toBe('authorized')
+      } else {
+        status.resolve('denied')
+        await settle()
+        expect(service.state.permission).toBe('denied')
+      }
+    } finally {
+      status.resolve('denied')
+      removal.resolve('notDetermined')
+      await Promise.all([first, second])
+    }
+    expect(service.state.permission).toBe('denied')
+    expect(service.state.error).toBeNull()
+  })
+
+  it('accepts an authorization decision after an independent withdrawal while the permission prompt was outstanding', async () => {
+    const decision = pendingPermission()
+    let asks = 0
+    const { service, posts, requests } = desktop(r => {
+      if (r.op === 'authorize' && ++asks > 1) return decision.promise
+      if (r.op === 'status' || r.op === 'remove') return Promise.resolve('notDetermined')
+      return Promise.resolve('authorized')
+    })
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'Question', '')
+    await settle()
+    const test = service.test()
+    await settle()
+    expect(asks).toBe(2)
+    service.clear(['one'])
+    try {
+      await settle()
+      expect(requests.at(-1)).toEqual({ op: 'remove', ids: [posts()[0].id] })
+    } finally {
+      decision.resolve('authorized')
+      await test
+    }
+    expect(service.state.permission).toBe('authorized')
+    expect(posts().map(p => p.title)).toEqual(['Question', 'Switchboard notifications'])
+  })
+
+  it('keeps a rejected preference edit visible after a remove that was already in flight succeeds', async () => {
+    const held = pendingPermission()
+    const { service } = desktop(r => r.op === 'remove' ? held.promise : Promise.resolve('authorized'))
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'Question', '')
+    await settle()
+    service.clear(['one'])
+    await settle()
+    mkdirSync(file + '.tmp')
+    const rejected = service.update({ needsInput: false })
+    expect(service.state.error).toMatch(/save this change/)
+    rmSync(file + '.tmp', { recursive: true })
+    held.resolve('authorized')
+    expect((await rejected).error).toMatch(/save this change/)
+    expect(service.state.preferences.needsInput).toBe(true)
   })
 
   it.each(['post', 'remove'] as const)('keeps the persisted retry when a blocked %s exceeds the quit deadline', async blocked => {

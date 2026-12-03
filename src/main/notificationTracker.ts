@@ -61,6 +61,32 @@ function remember(state: Session, kind: Kind, key: string, at: number): boolean 
   return true
 }
 
+function settledQuestion(
+  state: Session, receipt: number | null, meta: ConversationMeta | undefined, boundary: number
+): Session['answered'] {
+  const current = state.current
+  if (current?.kind !== 'needs-input') return
+  if (state.lastReceiptAt !== null && receipt === null) {
+    return { through: Date.now(), at: current.at, sourceId: current.sourceId }
+  }
+  const answer = meta?.lastInputAnswer
+  const first = state.runtimeAt
+  if (!answer || first === null || first > answer.answeredAt) return
+  const call = { at: answer.requestedAt, sourceId: answer.sourceId }
+  if (!sameQuestion(current, call, boundary, answer)) return
+  if (!current.sourceId) {
+    // An index pass can contain both call and answer. A timestamp alone must fall inside that
+    // call's lifetime, and a different open call must not account for the same receipt.
+    const open = meta?.notificationEvent
+    if (first < call.at || (open?.kind === 'needs-input' && sameQuestion(current, open, boundary, answer))) return
+  }
+  // Consume previously observed repeats unless a turn boundary separates the answered call from
+  // the receipt. A receipt first published with the answer has not been counted as a repeat.
+  const previous = state.lastReceiptAt ?? 0
+  const laterTurn = call.at < boundary && answer.answeredAt <= boundary && boundary < previous
+  return { ...call, through: laterTurn ? answer.answeredAt : Math.max(answer.answeredAt, previous) }
+}
+
 export class NotificationTracker {
   private readonly sessions = new Map<string, Session>()
   // A visible indexed conversation can be the eventual identity of a *different* placeholder pane.
@@ -182,23 +208,14 @@ export class NotificationTracker {
     const parsed = meta?.notificationEvent
     const answer = meta?.lastInputAnswer
     const receipt = pty.agent === 'codex' ? pty.inputRequestedAt : null
-    if (state.current?.kind === 'needs-input') {
-      let through: number | undefined
-      if (state.lastReceiptAt !== null && receipt === null) through = Date.now()
-      else if (answer && answer.sourceId === state.current.sourceId && answer.requestedAt === state.current.at &&
-        state.runtimeAt !== null && state.runtimeAt <= answer.answeredAt) {
-        // Repeats already seen while this call was pending belong to the answered episode.
-        // A receipt first seen with the answer can still be a later approval.
-        through = Math.max(answer.answeredAt, state.lastReceiptAt ?? 0)
-      }
-      if (through !== undefined) {
-        state.answered = { through, at: state.current.at, sourceId: state.current.sourceId }
-        state.current = undefined
-        state.runtimeAt = null
-      }
+    const boundary = codexTurnBoundary(meta)
+    const settled = settledQuestion(state, receipt, meta, boundary)
+    if (settled) {
+      state.answered = settled
+      state.current = undefined
+      state.runtimeAt = null
     }
     state.lastReceiptAt = receipt
-    const boundary = codexTurnBoundary(meta)
     if (receipt === null || receipt < boundary || receipt <= (state.answered?.through ?? 0)) state.runtimeAt = null
     else {
       const first = state.runtimeAt ?? unconfirmedAt ?? receipt

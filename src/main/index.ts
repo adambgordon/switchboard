@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import {
   registerIpc,
   disposeIpc,
+  stopNotifications,
   openExternalUrl,
   prepareWindowClose,
   releaseWindow,
@@ -271,6 +272,7 @@ function runSmoke(): void {
       `SMOKE ${ok ? 'PASS' : 'FAIL'} | pty:${ptyOk} | worker:${worker} | window:${mounted ? 'mounted' : 'none'} | ${detail}`
     )
     // app.exit() intentionally skips before-quit, so release IPC-owned watchers explicitly.
+    stopNotifications(0)
     disposeIpc()
     app.exit(ok ? 0 : 1)
   }
@@ -299,11 +301,11 @@ app.on('window-all-closed', () => {
 })
 
 const QUIT_WITHDRAWAL_GRACE_MS = 1500
-app.on('before-quit', beforeQuit(() => {
+app.on('before-quit', beforeQuit(() => stopNotifications(QUIT_WITHDRAWAL_GRACE_MS), () => {
   appQuitting = true
   flushTabWorkspace()
   flushMetaStore()
-  return disposeIpc(QUIT_WITHDRAWAL_GRACE_MS)
+  disposeIpc()
 }, () => app.quit()))
 
 // Runs after before-quit, which has already signaled every terminal of both agents to end.

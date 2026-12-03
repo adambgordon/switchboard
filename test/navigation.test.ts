@@ -126,7 +126,7 @@ describe('NavigationCoordinator', () => {
     h.nav.reveal(1, 'A', 'persistent', 'notification')
     const older = h.commands.at(-1)!.command
     source.begin('new-window')
-    h.nav.intent(1, source.revision)
+    h.nav.intent(1, source.revision, true)
     report(v('B'))
     expect(source.revision).toBeGreaterThan(older.targetRevision)
     expect(h.cancels).toEqual([[1, older.requestId]])
@@ -137,6 +137,7 @@ describe('NavigationCoordinator', () => {
     h.nav.focused(2)
     h.nav.go(2, -1)
     await flush()
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', view: 'transcript' })
     acknowledge(v('B'))
     h.nav.go(1, 1)
     expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'C', kind: 'replay' })
@@ -144,6 +145,82 @@ describe('NavigationCoordinator', () => {
     // An explicit visit in this window must still record the displayed fallback.
     source.begin(null)
     expect(source.report(v('B'), hidden)).toBe(true)
+  })
+
+  it.each(['handoff', 'retry'])('returns from a new chooser to the last committed stop while a %s is pending', async (phase) => {
+    const transfers: Array<{ current: () => boolean; finish: () => void }> = []
+    const h = harness((_id, _session, current) => new Promise(resolve => {
+      transfers.push({ current, finish: () => resolve(true) })
+    }))
+    for (const id of ['A', 'B', 'C', 'D']) h.owners.set(id, 1)
+    const source = new WindowVisits()
+    const hidden = new Set<string>()
+    const report = (visit: NavigationVisit) => {
+      const record = source.report(visit, hidden)
+      if (record !== undefined) h.nav.report(1, visit, record, source.revision)
+    }
+    h.nav.focused(1)
+    report(v('A')); report(v('B', 'terminal')); report(v('C')); report(v('D'))
+    h.nav.go(1, -1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('C')
+    source.acknowledge(v('C')); h.ack()
+    h.nav.go(1, -1) // C is still displayed while B's terminal is transferring.
+
+    if (phase === 'retry') {
+      h.nav.go(1, -1) // A receives an activation, but has not committed.
+      const stale = h.commands.at(-1)!
+      expect(stale.command.sessionId).toBe('A')
+      h.nav.go(1, 1) // Supersede it with another attempt to reach B.
+      h.ack(stale)
+      transfers.at(-1)!.finish()
+      await flush()
+      const sent = h.commands.at(-1)!
+      expect(sent.command.sessionId).toBe('B')
+      h.nav.complete(1, sent.command.requestId, null)
+      expect(transfers).toHaveLength(3)
+    }
+
+    // The forward stop acquired its durable id during the handoff.
+    h.nav.rekey('D', 'real-D')
+    source.begin('new-window')
+    h.nav.intent(1, source.revision, true)
+    report(v('C'))
+    for (const transfer of transfers) {
+      expect(transfer.current()).toBe(false)
+      transfer.finish()
+    }
+    await flush()
+    expect(h.nav.state).toEqual({ entries: [v('A'), v('B', 'terminal'), v('C'), v('real-D')], cursor: 2, away: false })
+    h.nav.report(2, null, false); h.nav.focused(2)
+    h.nav.go(2, -1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('C')
+    h.ack()
+    h.nav.go(1, 1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('real-D')
+  })
+
+  it('keeps Welcome off the history stop when a new chooser interrupts its first Back', () => {
+    const h = harness(() => new Promise(() => {}))
+    h.nav.focused(1)
+    h.nav.report(1, v('A', 'terminal'), true)
+    h.nav.report(1, null, true)
+    h.nav.go(1, -1)
+    expect(h.nav.state.away).toBe(false)
+    h.nav.intent(1, 1, true)
+    expect(h.nav.state).toEqual({ entries: [v('A', 'terminal')], cursor: 0, away: true })
+  })
+
+  it('keeps a foreground identity correction when the pending Back target becomes hidden', () => {
+    const h = harness(() => new Promise(() => {}))
+    h.nav.focused(1)
+    h.nav.report(1, v('B', 'terminal'), true)
+    h.nav.report(1, v('C'), true)
+    h.nav.go(1, -1)
+    h.nav.retarget(1, 'C', 'linked-C')
+    h.nav.setHiddenSessions(new Set(['B']))
+    h.nav.intent(1, 1, true)
+    expect(h.nav.state).toEqual({ entries: [v('B', 'terminal'), v('linked-C')], cursor: 1, away: false })
+    expect(h.nav.availability.back).toBe(false)
   })
 
   it('keeps a zero-window click pending until its new destination has first painted', () => {
@@ -464,13 +541,16 @@ describe('NavigationCoordinator', () => {
     })
     h.seed(); h.nav.focused(2); h.nav.focused(1)
     h.nav.go(1, -1)
-    h.nav.interrupt()
+    h.nav.intent(1, 1)
     h.nav.report(1, v('D'), true)
     expect(current()).toBe(false)
     finish(true); await flush()
     expect(h.commands).toEqual([])
     expect(h.focuses).toEqual([])
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['B', 'D'])
+    h.nav.report(1, v('E'), true)
+    h.nav.intent(1, 3, true)
+    expect(h.nav.state.cursor).toBe(2)
   })
 
   it('ignores a stale foreground snapshot while replay is preparing', async () => {

@@ -1247,7 +1247,8 @@ export function registerIpc(): void {
   ipcMain.on(IPC.navigationStep, (e, direction: number) => {
     if (direction === -1 || direction === 1) navigation.go(e.sender.id, direction)
   })
-  ipcMain.on(IPC.navigationInterrupt, (e, revision: number) => navigation.intent(e.sender.id, revision))
+  ipcMain.on(IPC.navigationInterrupt, (e, revision: number, opensWindow: boolean) =>
+    navigation.intent(e.sender.id, revision, opensWindow === true))
   ipcMain.on(IPC.navigationComplete, (e, requestId: number, visit: NavigationVisit | null) => {
     navigation.complete(e.sender.id, requestId, visit)
   })
@@ -1424,11 +1425,14 @@ export function registerIpc(): void {
   }, LIVE_TICK_MS)
 }
 
-export function disposeIpc(withdrawalGraceMs = 0): Promise<void> | undefined {
+export function stopNotifications(withdrawalGraceMs: number): Promise<void> | undefined {
   notificationTracker?.dispose()
   notificationTracker = null
-  const withdrawals = desktopNotifications?.dispose(withdrawalGraceMs)
   pendingNotificationVisit = null
+  return desktopNotifications?.dispose(withdrawalGraceMs)
+}
+
+export function disposeIpc(): void {
   updateChecks.dispose()
   powerMonitor.off('resume', onUpdateCheckWake)
   if (liveTick) {
@@ -1445,5 +1449,4 @@ export function disposeIpc(withdrawalGraceMs = 0): Promise<void> | undefined {
   pendingSnapshots.clear()
   mgr?.killAll()
   mgr = null
-  return withdrawals
 }

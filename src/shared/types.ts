@@ -757,7 +757,7 @@ export interface SwitchboardApi {
   onTabActivate(cb: (command: NavigationCommand) => void): () => void
   reportNavigation(visit: NavigationVisit | null, record: boolean, revision: number): void
   stepNavigation(direction: -1 | 1): void
-  interruptNavigation(revision: number): void
+  interruptNavigation(revision: number, opensWindow: boolean): void
   completeNavigation(requestId: number, visit: NavigationVisit | null): void
   onNavigationCanceled(cb: (requestId: number) => void): () => void
   getNavigationState(): Promise<NavigationAvailability>

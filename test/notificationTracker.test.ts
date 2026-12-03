@@ -49,7 +49,130 @@ beforeEach(() => {
 })
 afterEach(() => vi.useRealTimers())
 
+function codexInputReplay() {
+  const iso = (at: number) => new Date(at).toISOString()
+  const call = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
+    payload: { type: 'function_call', name: 'request_user_input', call_id: id } })
+  const q = call(1200, 'q')
+  const answer = { type: 'response_item', timestamp: iso(1300), payload: { type: 'function_call_output', call_id: 'q' } }
+  const parse = (...tail: object[]) => {
+    const rows = [
+      { type: 'session_meta', payload: { cwd: '/sample' } },
+      { type: 'event_msg', timestamp: iso(1010), payload: { type: 'user_message', message: 'Begin' } },
+      { type: 'event_msg', timestamp: iso(1020), payload: { type: 'task_started', turn_id: 't' } },
+      ...tail
+    ]
+    return extractCodexMetaFromText(rows.map(row => JSON.stringify(row)).join('\n'), 'c', Date.now(), 1)!
+  }
+  const acrossTurn = (at: number, type: 'task_complete' | 'task_started' = 'task_complete') => {
+    const boundary = { type: 'event_msg', timestamp: iso(at), payload: { type, turn_id: 't' } }
+    return at < 1300 ? parse(q, boundary, answer) : parse(q, answer, boundary)
+  }
+  const deliveries: (number | 'clear')[] = []
+  const tracker = new NotificationTracker({
+    owns: () => true, preview: async () => null, matchedQuestion: () => {},
+    post: (_id, _kind, _title, _body, evidence) => { deliveries.push(evidence.at) },
+    clear: () => { deliveries.push('clear') }
+  })
+  const prefs = { ...both, turnFinished: false }
+  tracker.sync([], new Set(), prefs)
+  const publish = (now: number, meta: ConversationMeta, receipt: number, visible = false) => {
+    vi.setSystemTime(now)
+    tracker.sync([{ ...live('c', undefined, 'codex', receipt), meta }], new Set(visible ? ['c'] : []), prefs)
+  }
+  return { publish, deliveries, initial: parse(), asking: parse(q), answered: parse(q, answer), acrossTurn,
+    otherPending: parse(q, call(1245, 'other'), answer) }
+}
+
 describe('NotificationTracker', () => {
+  it.each(['receipt first', 'index first'] as const)('recognizes the approval beyond a completed turn (%s)', order => {
+    const r = codexInputReplay()
+    const ended = r.acrossTurn(1350)
+    r.publish(1100, r.initial, 1100)
+    r.publish(1220, r.asking, 1100)
+    if (order === 'index first') r.publish(1380, ended, 1100)
+    r.publish(1400, order === 'receipt first' ? r.asking : ended, 1400)
+    r.publish(1450, ended, 1400)
+    r.publish(1500, ended, 1400)
+    expect(r.deliveries).toEqual([1100, 'clear', 1400])
+  })
+
+  it('suppresses the old visible question but delivers the distinct approval beyond its turn', () => {
+    const r = codexInputReplay()
+    r.publish(1100, r.initial, 1100, true)
+    r.publish(1220, r.asking, 1100, true)
+    r.publish(1320, r.asking, 1100)
+    r.publish(1400, r.asking, 1400)
+    r.publish(1450, r.acrossTurn(1350), 1400)
+    expect(r.deliveries).toEqual([1400])
+  })
+
+  it.each(['completion before the answer', 'turn start equal to the receipt'])(
+    'consumes an observed repeat when the boundary does not establish a separate approval (%s)', order => {
+      const r = codexInputReplay()
+      r.publish(1100, r.initial, 1100)
+      r.publish(1220, r.asking, 1100)
+      r.publish(1400, r.asking, 1400)
+      const indexed = order === 'completion before the answer' ? r.acrossTurn(1250) : r.acrossTurn(1400, 'task_started')
+      r.publish(1450, indexed, 1400)
+      expect(r.deliveries).toEqual([1100, 'clear'])
+      r.publish(1500, indexed, 1500)
+      expect(r.deliveries).toEqual([1100, 'clear', 1500])
+    })
+
+  it.each(['separately', 'together'])('retires the delivered question when call and answer are indexed %s', mode => {
+    const r = codexInputReplay()
+    r.publish(1250, r.initial, 1250)
+    if (mode === 'separately') r.publish(1260, r.asking, 1250)
+    r.publish(1400, mode === 'separately' ? r.asking : r.initial, 1400)
+    r.publish(1450, r.answered, 1400)
+    r.publish(1460, r.answered, 1400)
+    expect(r.deliveries).toEqual([1250, 'clear'])
+    r.publish(1500, r.answered, 1500)
+    expect(r.deliveries).toEqual([1250, 'clear', 1500])
+  })
+
+  it.each([1150, 1350])('keeps an anonymous receipt outside the recorded call lifetime (%d)', first => {
+    const r = codexInputReplay()
+    r.publish(first, r.initial, first)
+    r.publish(1400, r.initial, 1400)
+    r.publish(1450, r.answered, 1400)
+    expect(r.deliveries).toEqual([first])
+  })
+
+  it.each([1200, 1300])('settles an anonymous receipt at either endpoint of the recorded call (%d)', first => {
+    const r = codexInputReplay()
+    r.publish(first, r.initial, first)
+    r.publish(1400, r.initial, 1400)
+    r.publish(1450, r.answered, 1400)
+    expect(r.deliveries).toEqual([first, 'clear'])
+  })
+
+  it('keeps the anonymous approval when the old call stayed open across a completed turn', () => {
+    const r = codexInputReplay()
+    r.publish(1250, r.initial, 1250)
+    r.publish(1400, r.initial, 1400)
+    r.publish(1450, r.acrossTurn(1240), 1400)
+    expect(r.deliveries).toEqual([1250])
+  })
+
+  it('keeps an anonymous receipt when a different still-open call also accounts for it', () => {
+    const r = codexInputReplay()
+    r.publish(1250, r.initial, 1250)
+    r.publish(1400, r.initial, 1400)
+    r.publish(1450, r.otherPending, 1400)
+    expect(r.deliveries).toEqual([1250])
+  })
+
+  it('remembers which indexed call settled the receipt when another pending call appears later', () => {
+    const r = codexInputReplay()
+    r.publish(1230, r.initial, 1230)
+    r.publish(1400, r.initial, 1400)
+    r.publish(1450, r.answered, 1400)
+    r.publish(1460, r.otherPending, 1400)
+    expect(r.deliveries).toEqual([1230, 'clear', 1245])
+  })
+
   it.each(['terminal', 'rollout', 'first receipt after answer', 'answer and fresh receipt together'] as const)(
     'settles a delivered call against the first terminal receipt (%s)', order => {
       const { sync, post, clear, tracker } = harness()

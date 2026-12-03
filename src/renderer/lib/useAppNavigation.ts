@@ -59,7 +59,7 @@ export function useAppNavigation(
     pending.current = null
     visits.begin(destination)
     const started = ++generation.current
-    window.api.interruptNavigation(visits.revision)
+    window.api.interruptNavigation(visits.revision, destination === 'new-window')
     render((n) => n + 1)
     return () => generation.current === started
   }, [visits])

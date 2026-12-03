@@ -53,7 +53,9 @@ export class DesktopNotifications {
   private readonly posts = new Map<string, PendingPost>()
   private serial: Promise<void> = Promise.resolve()
   private flushing: Promise<void> | null = null
-  private activeFlush: Promise<void> | null = null
+  private postingId: string | null = null
+  private withdrawing: Promise<boolean> | null = null
+  private wakeWithdrawals?: () => void
   private checking: Promise<void> | null = null
   private phase: 'active' | 'draining' | 'disposed' = 'active'
   private quitDrain?: Promise<void>
@@ -200,8 +202,7 @@ export class DesktopNotifications {
     this.publish()
     const permission = !eligible('test', previous) ? this.check('authorize') : Promise.resolve()
     this.preferencesChanged()
-    await permission
-    await this.flush()
+    await Promise.all([permission, this.flush()])
     return this.state
   }
 
@@ -229,7 +230,7 @@ export class DesktopNotifications {
     if (this.permission === 'notDetermined' && !this.error) await this.check('authorize')
     if (this.permission === 'authorized' && !this.error) {
       this.add({ id: randomUUID(), sessionId: null, kind: 'test', at: Date.now() }, 'Switchboard notifications', 'This is a test notification.')
-      await this.flush()
+      await this.flush(true)
     }
     return this.state
   }
@@ -335,64 +336,82 @@ export class DesktopNotifications {
     return null
   }
 
-  private async removeBatch(): Promise<boolean> {
-    const ids = [...this.removals].slice(0, 32)
-    let permission: NotificationPermission
-    try { permission = await this.send!({ op: 'remove', ids }) }
-    catch {
-      this.status(this.permission, this.error, true)
-      return false
-    }
-    for (const id of ids) this.removals.delete(id)
-    this.status(permission, this.error, false)
-    this.save()
-    return true
-  }
-
-  private flush(): Promise<void> {
-    if (this.flushing) return this.flushing
-    if (!this.send || this.phase !== 'active' || (!this.posts.size && !this.removals.size)) return Promise.resolve()
-    const run = this.enqueue(async () => {
-      this.activeFlush = run
+  private withdraw(): Promise<boolean> {
+    this.wakeWithdrawals?.()
+    if (this.withdrawing) return this.withdrawing
+    if (!this.removals.size || !this.send || this.phase === 'disposed') return Promise.resolve(true)
+    this.withdrawing = Promise.resolve().then(async () => {
       try {
-        while (this.phase === 'active' && (this.removals.size || this.posts.size)) {
-          if (this.removals.size) {
-            if (!await this.removeBatch()) return
+        while (this.phase !== 'disposed' && this.removals.size) {
+          // The helper removes exact IDs. Only the banner still being posted can appear after its
+          // removal. New withdrawals must remain able to wake this loop while that ID waits.
+          const ids = [...this.removals].filter(id => id !== this.postingId).slice(0, 32)
+          if (!ids.length) {
+            await new Promise<void>(resolve => { this.wakeWithdrawals = resolve })
+            this.wakeWithdrawals = undefined
             continue
           }
-          const { request: post, controller } = this.posts.values().next().value!
-          try {
-            const permission = await this.send!(post, {
-              signal: controller.signal, take: () => this.posts.delete(post.id)
-            })
-            this.status(permission, null)
-            if (permission === 'authorized') continue
-          } catch {
-            if (controller.signal.aborted) continue
-            this.status(this.permission, 'Couldn’t send the notification. Check access and try again.')
+          try { await this.send!({ op: 'remove', ids }) }
+          catch {
+            this.status(this.permission, this.error, true)
+            return false
           }
-          const entry = [...this.delivered.values()].find(d => d.id === post.id)
-          if (entry) {
-            this.forget(entry)
-            this.save()
-          }
+          for (const id of ids) this.removals.delete(id)
+          // A removal works even without permission and may overlap an authorization decision.
+          this.status(this.permission, this.error, false)
+          this.save()
         }
+        return true
       } finally {
-        this.activeFlush = null
-        this.flushing = null
+        this.withdrawing = null
       }
     })
-    this.flushing = run
-    return run
+    return this.withdrawing
   }
 
-  private async withdrawAtQuit(): Promise<void> {
-    // A remove must follow an already handed-off post. An unrelated status or authorization
-    // request can wait on a system dialog and has no bearing on a withdrawal.
-    if (this.activeFlush) await this.activeFlush
-    while (this.phase === 'draining' && this.removals.size) {
-      if (!await this.removeBatch()) return
+  private async sendPost({ request, controller }: PendingPost): Promise<void> {
+    this.postingId = request.id
+    try {
+      const permission = await this.send!(request, {
+        signal: controller.signal, take: () => this.posts.delete(request.id)
+      })
+      this.status(permission, null)
+      if (permission === 'authorized') return
+    } catch {
+      if (controller.signal.aborted) return
+      this.status(this.permission, 'Couldn’t send the notification. Check access and try again.')
+    } finally {
+      this.postingId = null
     }
+    const entry = [...this.delivered.values()].find(d => d.id === request.id)
+    if (entry) {
+      this.forget(entry)
+      this.save()
+    }
+  }
+
+  private async flush(waitForPost = false): Promise<void> {
+    const removals = this.withdraw()
+    if (this.phase === 'active' && this.send && this.posts.size && !this.flushing) {
+      this.flushing = this.enqueue(async () => {
+        try {
+          if (!await removals) return
+          while (this.phase === 'active' && this.posts.size) {
+            // A replacement can be shown once its predecessor has been withdrawn.
+            if (this.withdrawalFailed && !this.withdrawing) return
+            if (this.removals.size && !await this.withdraw()) return
+            const post = this.posts.values().next().value
+            if (!post) return
+            await this.sendPost(post)
+            // A failed or superseded post may have reached the OS even if it was the last in the queue.
+            if (this.removals.has(post.request.id) && !await this.withdraw()) return
+          }
+        } finally {
+          this.flushing = null
+        }
+      })
+    }
+    await (waitForPost && this.flushing ? this.flushing : removals)
   }
 
   dispose(graceMs = 0): Promise<void> | undefined {
@@ -408,9 +427,10 @@ export class DesktopNotifications {
     }
     let timer: ReturnType<typeof setTimeout>
     const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, graceMs) })
-    this.quitDrain = Promise.race([this.withdrawAtQuit(), deadline]).finally(() => {
+    this.quitDrain = Promise.race([this.withdraw().then(() => {}), deadline]).finally(() => {
       clearTimeout(timer)
       this.phase = 'disposed'
+      this.wakeWithdrawals?.()
       this.quitDrain = undefined
     })
     return this.quitDrain
