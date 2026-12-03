@@ -19,6 +19,7 @@ import {
   type CodexPtyTarget
 } from './codexIdentity'
 import { CodexInputNotificationScanner } from './codexInputNotifications'
+import { ownsClaudeNotification } from './claudeNotificationOwner'
 import {
   ClaudeParkedJobMonitor,
   type ClaudeParkedJobMonitorOptions,
@@ -145,6 +146,8 @@ export class PtyManager extends EventEmitter {
   private live = new Map<string, Live>()
   /** Injected only by tests; production always observes the real OS. */
   private resolveBindings: CodexBindingResolver
+  private codexCandidates: ReadonlySet<string> = new Set()
+  private readonly ownsClaude: (pid: number, id: string) => Promise<boolean>
   // Probe budget state. `probeSig` is the (Codex PTY targets × eligible rollouts) state the current
   // attempt count belongs to; `probeInFlight` collapses overlapping re-indexes onto one `lsof`;
   // `lastProbeAt` paces the slow retries that continue after the eager budget is spent.
@@ -167,12 +170,14 @@ export class PtyManager extends EventEmitter {
   constructor(
     opts: {
       resolveBindings?: CodexBindingResolver
+      ownsClaude?: (pid: number, id: string) => Promise<boolean>
       claudeParkedJobs?: ParkedJobOptions
       resolveProjectRoot?: (cwd: string, origin: 'resume' | 'new') => string
     } = {}
   ) {
     super()
     this.resolveProjectRoot = opts.resolveProjectRoot ?? ((cwd) => cwd)
+    this.ownsClaude = opts.ownsClaude ?? ((pid, id) => ownsClaudeNotification(pid, id, opts.claudeParkedJobs?.sessionsRoot))
     this.fakeParkedJob =
       process.env.SWITCHBOARD_FAKE_PARKED === '1'
         ? { shortId: 'fa4e0000', name: 'Example background agent (fake)' }
@@ -452,6 +457,29 @@ export class PtyManager extends EventEmitter {
     return this.live.get(ptyId)?.identityConfirmed === true
   }
 
+  async ownsNotificationSession(ptyId: string, sessionId: string, pending: () => boolean = () => true): Promise<boolean> {
+    const entry = this.live.get(ptyId)
+    if (!entry || entry.provisional || entry.sessionId !== sessionId) return false
+    const pid = entry.proc.pid
+    const current = () => pending() && this.live.get(ptyId) === entry && entry.proc.pid === pid && entry.sessionId === sessionId
+    if (entry.agent === 'claude') {
+      return await this.ownsClaude(pid, sessionId) && current()
+    }
+    if (!entry.identityConfirmed) return false
+    // An unrelated rollout can first reach the index while the OS is answering. Recheck the full
+    // graph once for a still-pending event. Repeated churn leaves ownership unproven.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!current() || !this.codexCandidates.has(sessionId)) return false
+      const signature = this.probeSig
+      const targets = [...this.live.values()].filter(e => e.agent === 'codex')
+        .map(e => ({ ptyId: e.ptyId, shellPid: e.proc.pid }))
+      const bindings = await this.resolveBindings(targets, this.codexCandidates)
+      if (!current() || !this.codexCandidates.has(sessionId)) return false
+      if (signature === this.probeSig) return bindings.some(b => b.ptyId === ptyId && b.sessionId === sessionId)
+    }
+    return false
+  }
+
   /** Is any live PTY's Codex identity worth asking the OS about? EVERY live Codex PTY is, not only the
    *  ones still waiting to learn their conversation — see `identityConfirmed`. Lets the re-index path
    *  skip building the eligible-id set entirely when no Codex session is live at all; that path runs on
@@ -493,6 +521,7 @@ export class PtyManager extends EventEmitter {
    * overwhelmingly common case.
    */
   async probeCodexIdentity(eligibleSessionIds: ReadonlySet<string>): Promise<void> {
+    this.codexCandidates = eligibleSessionIds
     const targets: CodexPtyTarget[] = []
     let anyUnconfirmed = false
     for (const e of this.live.values()) {

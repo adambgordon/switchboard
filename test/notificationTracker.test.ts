@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NotificationTracker, type NotificationLiveSession } from '../src/main/notificationTracker'
+import { namedNotificationIds, notificationLiveSessions } from '../src/main/notificationLive'
+import { extractCodexMetaFromText } from '../src/main/sessions/codexParser'
 import type { NotificationPreferences } from '../src/shared/notifications'
-import type { AgentKind, ConversationMeta, ConversationNotificationEvent } from '../src/shared/types'
+import type { AgentKind, ConversationMeta, ConversationNotificationEvent, PtySession } from '../src/shared/types'
 
 const both: NotificationPreferences = { needsInput: true, turnFinished: true, detail: 'title' }
 const off: NotificationPreferences = { ...both, needsInput: false, turnFinished: false }
@@ -29,10 +31,11 @@ function live(
 
 function harness(preferences = both, preview = vi.fn(
   async (_meta: ConversationMeta, _event: ConversationNotificationEvent): Promise<string | null> => 'Short answer'
-)) {
+), owns: (pty: NotificationLiveSession, pending: () => boolean) => boolean | Promise<boolean> = () => true) {
   const post = vi.fn<(id: string, kind: ConversationNotificationEvent['kind'], title: string, body: string) => void>()
   const clear = vi.fn<(id: string) => void>()
-  const tracker = new NotificationTracker({ post, clear, preview })
+  const tracker = new NotificationTracker({ post: (id, kind, title, body) => post(id, kind, title, body),
+    matchedQuestion: vi.fn(), clear, preview, owns })
   const sync = (sessions: NotificationLiveSession[], visible: string[] = [], prefs = preferences) =>
     tracker.sync(sessions, new Set(visible), prefs)
   sync([])
@@ -47,6 +50,329 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('NotificationTracker', () => {
+  it.each(['answered', 'terminal cleared', 'no answer', 'answer before signal'] as const)(
+    'attributes pre-bind reads across same-turn Codex questions (%s)', mode => {
+      const { sync, tracker, post } = harness()
+      const firstSignal = Date.now()
+      const pending = { ...live('pending', undefined, 'codex', firstSignal), awaitingIdentity: 'provisional' as const }
+      sync([pending], ['pending'])
+      advance()
+      sync([pending], [])
+      advance(5)
+      const iso = (at: number) => new Date(at).toISOString()
+      const call = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
+        payload: { type: 'function_call', name: 'request_user_input', call_id: id } })
+      const rows: object[] = [
+        { type: 'session_meta', payload: { cwd: '/work' } },
+        { type: 'event_msg', timestamp: iso(firstSignal - 3), payload: { type: 'user_message', message: 'Continue' } },
+        call(firstSignal - 2, 'first')
+      ]
+      if (mode !== 'no answer') rows.push({ type: 'response_item',
+        timestamp: iso(mode === 'answer before signal' ? firstSignal - 1 : firstSignal + 2),
+        payload: { type: 'function_call_output', call_id: 'first' } })
+      rows.push(call(firstSignal + 4, 'second'))
+      const meta = extractCodexMetaFromText(rows.map(r => JSON.stringify(r)).join('\n'), 'bound', Date.now(), 1)!
+      tracker.bindInitial(pending.ptyId, 'pending', 'bound')
+      const bound = { ...live('bound', undefined, 'codex', mode === 'terminal cleared' ? null : Date.now()),
+        ptyId: pending.ptyId, meta }
+      sync([bound])
+      sync([bound])
+      expect(post.mock.calls.map(([id]) => id)).toEqual(mode === 'answered' || mode === 'terminal cleared' ? ['bound'] : [])
+    })
+
+  it.each(['same', 'later turn', 'cleared on bind', 'equal boundary'] as const)('attributes a pre-bind read to the original question (%s)', mode => {
+    const { sync, tracker, post } = harness()
+    const old = Date.now()
+    const pending = { ...live('placeholder', undefined, 'codex', old), awaitingIdentity: 'provisional' as const }
+    sync([pending], ['placeholder'])
+    advance()
+    sync([pending], [])
+    advance()
+    const boundary = Date.now()
+    advance()
+    const later = live('real', question('indexed'), 'codex', mode === 'cleared on bind' ? null : old)
+    later.meta!.turnStartedAt = mode === 'same' ? old - 1 : mode === 'equal boundary' ? Date.now() : boundary
+    tracker.bindInitial(pending.ptyId, 'placeholder', 'real')
+    sync([{ ...later, ptyId: pending.ptyId }])
+    expect(post.mock.calls.map(([id]) => id)).toEqual(mode === 'later turn' || mode === 'cleared on bind' ? ['real'] : [])
+  })
+
+  it.each(['turn_aborted', 'task_started', 'task_complete'])('separates a later approval across %s in either publication order', (boundary) => {
+    for (const order of ['rollout-first', 'terminal-first']) {
+      const { sync, post } = harness()
+      const iso = (at: number) => new Date(at).toISOString()
+      const ask = Date.now()
+      const reset = ask + 4
+      const approval = ask + 8
+      const records: object[] = [
+        { type: 'session_meta', payload: { cwd: '/sample' } },
+        { type: 'event_msg', timestamp: iso(ask - 2), payload: { type: 'user_message', message: 'Start' } },
+        { type: 'response_item', timestamp: iso(ask), payload: { type: 'function_call', name: 'request_user_input', call_id: 'call' } }
+      ]
+      const parse = () => extractCodexMetaFromText(records.map(row => JSON.stringify(row)).join('\n'), 'c', Date.now(), 1)!
+      const session = live('c', undefined, 'codex')
+      const old = parse()
+      sync([{ ...session, meta: old }], ['c'])
+      advance()
+      sync([{ ...session, meta: old }])
+      records.push({ type: 'event_msg', timestamp: iso(reset), payload: { type: boundary } })
+      const next = parse()
+      vi.setSystemTime(approval)
+      if (order === 'rollout-first') sync([{ ...session, meta: next }])
+      else sync([{ ...session, meta: old, inputRequestedAt: approval }])
+      sync([{ ...session, meta: next, inputRequestedAt: approval }])
+      sync([{ ...session, meta: next, inputRequestedAt: approval }])
+      expect(post.mock.calls.map(([, kind]) => kind), order).toEqual(['needs-input'])
+    }
+  })
+
+  it.each(['at old question', 'at runtime', 'after runtime'])('does not infer two questions when the turn boundary falls %s', (order) => {
+    const { sync, post } = harness()
+    const ask = Date.now()
+    const approval = ask + 6
+    const boundary = order === 'at old question' ? ask : order === 'at runtime' ? approval : approval + 2
+    const current = live('c', question('q', ask), 'codex')
+    sync([current], ['c'])
+    advance()
+    sync([current])
+    vi.setSystemTime(approval)
+    sync([{ ...current, inputRequestedAt: approval }])
+    vi.setSystemTime(approval + 5)
+    const ended = live('c', undefined, 'codex', Date.now())
+    ended.meta!.turnEndedAt = boundary
+    sync([ended])
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('recognizes a reused structured call ID when its prior answer and replacement arrive together', () => {
+    const { sync, post } = harness()
+    const ask = Date.now()
+    const iso = (at: number) => new Date(at).toISOString()
+    const call = (at: number) => ({ type: 'response_item', timestamp: iso(at), payload: {
+      type: 'function_call', name: 'request_user_input', call_id: 'same-id'
+    } })
+    const records: object[] = [
+      { type: 'session_meta', payload: { cwd: '/sample' } },
+      { type: 'event_msg', timestamp: iso(ask - 2), payload: { type: 'user_message', message: 'Start' } }, call(ask)
+    ]
+    const publish = (visible: string[]) => sync([{ ...live('c', undefined, 'codex'), meta:
+      extractCodexMetaFromText(records.map(row => JSON.stringify(row)).join('\n'), 'c', Date.now(), 1)! }], visible)
+    publish(['c'])
+    advance()
+    publish([])
+    records.push({ type: 'response_item', timestamp: iso(ask + 2), payload: { type: 'function_call_output', call_id: 'same-id' } },
+      call(ask + 3))
+    vi.setSystemTime(ask + 4)
+    publish([])
+    publish([])
+    expect(post.mock.calls.map(([, kind]) => kind)).toEqual(['needs-input'])
+  })
+
+  it('withdraws a runtime prompt when a turn start overtakes it and allows a subsequent terminal signal', () => {
+    const { sync, post, clear } = harness()
+    const first = Date.now()
+    const session = live('c', undefined, 'codex', first)
+    session.meta!.turnState = 'awaiting_input'
+    sync([session])
+    advance()
+    const restarted = { ...session, meta: { ...session.meta!, turnStartedAt: Date.now() } }
+    sync([restarted])
+    expect(clear.mock.calls).toEqual([['c']])
+    advance()
+    sync([{ ...restarted, inputRequestedAt: Date.now() }])
+    expect(post.mock.calls.map(([, kind]) => kind)).toEqual(['needs-input', 'needs-input'])
+  })
+
+  it.each(['before', 'when', 'after'] as const)('distinguishes an OSC first observed %s a pending call was answered', (order) => {
+    const { sync, post } = harness()
+    const iso = (at: number) => new Date(at).toISOString()
+    const ask = Date.now()
+    const answer = ask + 4
+    const firstOsc = order === 'before' ? ask + 2 : order === 'after' ? ask + 6 : answer
+    const records: object[] = [
+      { type: 'session_meta', timestamp: iso(900), payload: { cwd: '/project' } },
+      { type: 'event_msg', timestamp: iso(910), payload: { type: 'user_message', message: 'Please begin.' } },
+      { type: 'event_msg', timestamp: iso(911), payload: { type: 'task_started', turn_id: 'turn' } },
+      { type: 'response_item', timestamp: iso(ask), payload: { type: 'function_call', name: 'request_user_input', call_id: 'first' } }
+    ]
+    const meta = () => extractCodexMetaFromText(records.map(r => JSON.stringify(r)).join('\n'), 'c', Date.now(), 1)!
+    const waiting = meta()
+    const session = live('c', undefined, 'codex')
+    sync([{ ...session, meta: waiting }], ['c'])
+    advance()
+    sync([{ ...session, meta: waiting }])
+    vi.setSystemTime(firstOsc)
+    sync([{ ...session, meta: waiting, inputRequestedAt: firstOsc }])
+    // By the next pass even a duplicate OSC can have a receipt time newer than the answer.
+    vi.setSystemTime(answer + 8)
+    sync([{ ...session, meta: waiting, inputRequestedAt: Date.now() }])
+    records.push({ type: 'response_item', timestamp: iso(answer), payload: { type: 'function_call_output', call_id: 'first' } })
+    // The latest activity can fall after the new request. Only the matching call's answer separates them.
+    records.push({ type: 'event_msg', timestamp: iso(answer + 3), payload: { type: 'agent_message', message: 'Continuing.' } })
+    const answered = { ...session, meta: meta(), inputRequestedAt: Date.now() }
+    sync([answered])
+    sync([answered])
+    expect(post.mock.calls.map(([, kind]) => kind)).toEqual(order === 'after' ? ['needs-input'] : [])
+  })
+
+  it('retains a parked Claude parent’s read and visibility baselines until its own transcript is indexed', () => {
+    const { tracker, post } = harness()
+    const ids = ['viewed', 'read', 'away']
+    const ptys = ids.map(id => ({ ...live(id), status: 'idle', provisional: false,
+      parkedJob: { shortId: 'abc123', name: 'Other job' } } as unknown as PtySession))
+    const index = new Map<string, ConversationMeta>()
+    const sync = (visible: string[]) => tracker.sync(
+      notificationLiveSessions(ptys, index, new Set(), () => true, new Map()), new Set(visible), both)
+    sync(['viewed'])
+    const q = question('first parent event')
+    advance()
+    tracker.read(['read'])
+    sync([])
+    advance()
+    for (const id of ids) index.set(id, live(id, q).meta!)
+    sync([])
+    expect(post.mock.calls.map(([id]) => id)).toEqual(['away'])
+  })
+
+  it.each(['different call', 'earlier use of this call ID'])('does not split a question using the answer to a %s', (caseName) => {
+    const { sync, post } = harness()
+    const q = question('call')
+    const original = live('c', q, 'codex')
+    sync([original], ['c'])
+    advance()
+    sync([original])
+    advance()
+    const osc = Date.now()
+    sync([{ ...original, inputRequestedAt: osc }])
+    const earlierCall = caseName === 'different call' ? { sourceId: 'another', requestedAt: q.at } :
+      { sourceId: q.sourceId, requestedAt: q.at - 5 }
+    const withoutQuestion = live('c', undefined, 'codex', osc)
+    withoutQuestion.meta!.lastInputAnswer = { ...earlierCall, answeredAt: q.at }
+    sync([withoutQuestion])
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('retains foreground and explicit-read timestamps through first confirmation without losing an unseen fast turn', () => {
+    const { sync, tracker, post } = harness()
+    const pending = (id: string) => ({ ...live(id, undefined, 'codex'), awaitingIdentity: 'provisional' as const })
+    sync([pending('placeholder'), pending('resumed'), pending('unseen')], ['placeholder'])
+    advance()
+    const seen = question('earlier')
+    tracker.read(['resumed'])
+    sync([pending('placeholder'), pending('resumed'), pending('unseen')])
+    advance()
+    tracker.bindInitial('placeholder-pty', 'placeholder', 'named')
+    const bound = { ...live('named', seen, 'codex'), ptyId: 'placeholder-pty' }
+    sync([bound, live('resumed', seen, 'codex'), live('unseen', seen, 'codex')])
+    expect(post.mock.calls.map(([id]) => id)).toEqual(['unseen'])
+    advance()
+    sync([{ ...bound, meta: live('named', question('later'), 'codex').meta }, live('resumed', question('fresh'), 'codex')])
+    expect(post.mock.calls.map(([id]) => id)).toEqual(['unseen', 'named', 'resumed'])
+  })
+
+  it('keeps both visible pane identities coherent across an initial bind, including a late placeholder report', () => {
+    const { sync, tracker, post, clear } = harness()
+    const before = new Set(['other', 'placeholder'])
+    const initial = new Map<string, { from: string; to: string }>()
+    sync([{ ...live('placeholder', undefined, 'codex'), awaitingIdentity: 'provisional' as const }], [...before])
+    tracker.bindInitial('placeholder-pty', 'placeholder', 'actual')
+    initial.set('placeholder-pty', { from: 'placeholder', to: 'actual' })
+    advance()
+    const bound = { ...live('actual', question('first'), 'codex'), ptyId: 'placeholder-pty' }
+    const visible = [...namedNotificationIds(before, initial)]
+    expect(visible.sort()).toEqual(['actual', 'other'])
+    sync([bound, live('other', finish('done'))], visible)
+    advance()
+    sync([{ ...bound, meta: live('actual', question('second'), 'codex').meta }], [...namedNotificationIds(before, initial)])
+    expect(post).not.toHaveBeenCalled()
+    expect(clear).not.toHaveBeenCalled()
+  })
+
+  it('seeds viewed and previously read events while awaiting confirmation during opt-in', () => {
+    const { sync, tracker, post } = harness(off)
+    const pty = { ...live('c', question('old'), 'codex'), awaitingIdentity: 'unverified' as const }
+    sync([pty], ['c'], both)
+    advance()
+    sync([pty], [], both)
+    const q = question('implicitly seen')
+    tracker.read(['c'])
+    advance()
+    sync([live('c', q, 'codex')], [], both)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('remembers an indexed ID seen or read apart from its pending PTY without suppressing other IDs', () => {
+    const { sync, tracker, post } = harness()
+    const ids = ['viewed', 'read', 'unseen']
+    const pending = ids.map(id => ({ ...live('pending-' + id, undefined, 'codex'), awaitingIdentity: 'provisional' as const }))
+    sync(pending, ['viewed'])
+    const old = question('before')
+    advance()
+    tracker.read(['read'])
+    sync(pending, [])
+    advance()
+    for (const [i, id] of ids.entries()) tracker.bindInitial(pending[i].ptyId, pending[i].sessionId, id)
+    sync(ids.map((id, i) => ({ ...live(id, old, 'codex'), ptyId: pending[i].ptyId })))
+    expect(post.mock.calls.map(([id]) => id)).toEqual(['unseen'])
+  })
+
+  it('preserves an unseen fast question through the provisional ID changing, but consumes an older repeated OSC at enable', () => {
+    const { sync, tracker, post } = harness(off)
+    const existing = { ...live('old-placeholder', undefined, 'codex', Date.now()), awaitingIdentity: 'provisional' as const }
+    sync([existing], [], both)
+    advance()
+    const fresh = { ...live('new-placeholder', undefined, 'codex', Date.now()), awaitingIdentity: 'provisional' as const }
+    sync([{ ...existing, inputRequestedAt: Date.now() }, fresh], [], both)
+    tracker.bindInitial(existing.ptyId, existing.sessionId, 'old')
+    tracker.bindInitial(fresh.ptyId, fresh.sessionId, 'new')
+    advance()
+    const q = question('bound')
+    sync([existing, fresh].map((p, i) => ({
+      ...live(i === 0 ? 'old' : 'new', q, 'codex', Date.now()), ptyId: p.ptyId
+    })), [], both)
+    expect(post.mock.calls.map(([id]) => id)).toEqual(['new'])
+  })
+
+  it('does not publish a late rollout of a runtime question answered before the terminal could be named', () => {
+    const { sync, post } = harness()
+    const event = question('q')
+    const pending = { ...live('c', undefined, 'codex', Date.now()), awaitingIdentity: 'provisional' as const }
+    sync([pending])
+    advance()
+    sync([{ ...pending, inputRequestedAt: null }])
+    advance()
+    sync([live('c', event, 'codex')])
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it.each(['approval', 'question', 'completion'])('never reads or sends for a Codex %s without a fresh local owner', async (source) => {
+    const owns = vi.fn(async () => false)
+    const { sync, preview, post } = harness({ ...both, detail: 'preview' }, undefined, owns)
+    const session = live('c', source === 'completion' ? finish('f') : source === 'question' ? question('q') : undefined,
+      'codex', source === 'approval' ? Date.now() : null)
+    sync([session])
+    sync([session])
+    await vi.advanceTimersByTimeAsync(550)
+    expect(owns).toHaveBeenCalledTimes(1)
+    expect(preview).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('cancels asynchronous ownership proof when the user reads before the OS replies', async () => {
+    let finishProof!: (value: boolean) => void
+    const owns = vi.fn((_pty: NotificationLiveSession, _pending: () => boolean) =>
+      new Promise<boolean>((resolve) => { finishProof = resolve }))
+    const { sync, tracker, preview, post } = harness({ ...both, detail: 'preview' }, undefined, owns)
+    sync([live('a', question('q'))])
+    const pending = owns.mock.calls[0][1]
+    expect(pending()).toBe(true)
+    tracker.read(['a'])
+    expect(pending()).toBe(false)
+    finishProof(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(preview).not.toHaveBeenCalled()
+    expect(post).not.toHaveBeenCalled()
+  })
   it('keeps both kinds off without work, seeds each switch independently, and consumes existing events', () => {
     const { sync, post, preview } = harness(off)
     const old = live('one', question('old'))
@@ -110,12 +436,13 @@ describe('NotificationTracker', () => {
     const { sync, post, clear } = harness()
     const a = live('left', finish('a'))
     const b = live('right', question('b'))
-    sync([a, b, live('other', question('c'))], ['left', 'right'])
+    const other = live('other', question('c'))
+    sync([a, b, other], ['left', 'right'])
     advance(3)
     const readAt = Date.now()
-    sync([a, b, live('other', question('c'))])
+    sync([a, b, other])
     advance(4)
-    sync([live('left', finish('indexed-late', readAt - 1)), b, live('other', question('c'))])
+    sync([live('left', finish('indexed-late', readAt - 1)), b, other])
     expect(post.mock.calls.map(([id]) => id)).toEqual(['other'])
     sync([live('left', finish('after-focus-loss'))])
     expect(post.mock.calls.map(([id]) => id)).toEqual(['other', 'left'])
@@ -289,6 +616,18 @@ describe('NotificationTracker', () => {
     expect(post.mock.calls).toEqual([['c', 'needs-input', 'Codex needs input', 'Title for c']])
     await vi.advanceTimersByTimeAsync(0)
     expect(post.mock.calls.at(-1)).toEqual(['a', 'needs-input', 'Claude Code needs input', 'Title for a\nShort answer'])
+  })
+
+  it('keeps a Codex banner and its preview when an external title exceeds the native frame limit', async () => {
+    const { sync, post } = harness({ ...both, detail: 'preview' })
+    const session = live('long-title', question('q'), 'codex')
+    const prefix = 'a'.repeat(138) + '😀'
+    session.meta!.title = prefix + 'b'.repeat(32769)
+    sync([session])
+    await vi.advanceTimersByTimeAsync(0)
+    const body = post.mock.calls[0]?.[3] ?? ''
+    expect(Buffer.byteLength(body)).toBeLessThan(512)
+    expect(body).toBe(prefix + '…\nShort answer')
   })
 
   it.each(['tighten', 'disable', 'read', 'view', 'exit', 'resolve', 'quit'])('cancels pending preview on %s', async (change) => {

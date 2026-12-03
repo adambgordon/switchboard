@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentKind, ConversationMeta } from '../src/shared/types'
 import type { JobPriority } from '../src/main/sessions/jobQueue'
 import { MetaStore } from '../src/main/sessions/metaStore'
+import { LatestTask } from '../src/main/latestTask'
+import { settleNotificationIndex } from '../src/main/notificationLive'
 
 let root: string
 let userData: string
@@ -192,6 +194,32 @@ describe('MetaStore — relaunch after the parsers changed', () => {
 })
 
 describe('MetaStore — after the launch pass', () => {
+  it('settles after a watcher removes the last pending file while its background parse is in flight', async () => {
+    const file = writeSession('one.jsonl', 'One')
+    const first = store('fp1')
+    await pass(first, [file])
+    first.flush()
+    let finish!: (value: ConversationMeta | null) => void
+    const warm = store('fp2', async () => new Promise(resolve => { finish = resolve }))
+    let files = [file]
+    const accepted: boolean[] = []
+    const task: LatestTask<boolean> = new LatestTask(async () => {
+      const fresh = warm.pendingCount() === 0
+      await pass(warm, files)
+      return settleNotificationIndex(fresh, warm.pendingCount(), () => void task.refresh())
+    }, ready => { accepted.push(ready) })
+    expect(await task.get()).toBe(false)
+    const progress: number[] = []
+    warm.revalidate(remaining => { progress.push(remaining) })
+    rmSync(file)
+    files = []
+    expect(await task.refresh()).toBe(true)
+    finish(null)
+    await settle()
+    expect(progress).toEqual([])
+    expect(accepted).toEqual([false, false, true])
+  })
+
   async function relaunchedWithPending() {
     const a = writeSession('a.jsonl', 'A')
     const first = store('fp1')

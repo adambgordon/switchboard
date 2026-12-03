@@ -1,6 +1,8 @@
+import { shortBannerText } from './sessions/notificationEvent'
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences } from '../shared/notifications'
 import { inputRequestedAt } from '../shared/turnActivity'
 import type { AgentKind, ConversationMeta, ConversationNotificationEvent } from '../shared/types'
+import { codexTurnBoundary, sameQuestion, type QuestionEvidence } from './notificationQuestion'
 
 type Kind = ConversationNotificationEvent['kind']
 type Detail = NotificationPreferences['detail']
@@ -11,18 +13,20 @@ export interface NotificationLiveSession {
   startedAt: number
   agent: AgentKind
   inputRequestedAt: number | null
+  awaitingIdentity?: 'provisional' | 'unverified'
   meta?: ConversationMeta
 }
 
 interface Host {
-  post(sessionId: string, kind: Kind, title: string, body: string): void
+  owns(pty: NotificationLiveSession, pending: () => boolean): boolean | Promise<boolean>
+  post(sessionId: string, kind: Kind, title: string, body: string, evidence: QuestionEvidence): void
+  matchedQuestion(sessionId: string, event: ConversationNotificationEvent): void
   clear(sessionId: string): void
   preview(meta: ConversationMeta, event: ConversationNotificationEvent): Promise<string | null>
 }
 
-interface Episode {
+interface Episode extends QuestionEvidence {
   kind: Kind
-  sourceId?: string
 }
 
 interface Session {
@@ -32,7 +36,8 @@ interface Session {
   wasVisible: boolean
   runtimeAt: number | null
   hadRuntime: boolean
-  answered?: { through: number; sourceId?: string }
+  unconfirmedInputAt?: number
+  answered?: { through: number; at: number; sourceId?: string }
   newestAt: number
   keysAtNewest: Set<string>
   current?: Episode
@@ -56,15 +61,11 @@ function remember(state: Session, kind: Kind, key: string, at: number): boolean 
   return true
 }
 
-function sameEpisode(old: Episode, kind: Kind, sourceId: string | undefined): boolean {
-  if (old.kind !== kind) return false
-  // A runtime-only question has no call ID. While unanswered it can acquire its transcript ID,
-  // or its rollout can resolve before the PTY reports that the same prompt has gone.
-  return old.sourceId === sourceId || (kind === 'needs-input' && (!old.sourceId || !sourceId))
-}
-
 export class NotificationTracker {
   private readonly sessions = new Map<string, Session>()
+  // A visible indexed conversation can be the eventual identity of a *different* placeholder pane.
+  // Keep these read times only until all pending terminals have been named.
+  private beforeBinding?: { read: Map<string, number>; visible: ReadonlySet<string> }
   private prefs = DEFAULT_NOTIFICATION_PREFERENCES
   private inputSince = 0
   private finishSince = 0
@@ -85,9 +86,18 @@ export class NotificationTracker {
     if (!prefs.needsInput && !prefs.turnFinished) {
       for (const state of this.sessions.values()) this.withdraw(state)
       this.sessions.clear()
+      this.beforeBinding = undefined
       return
     }
 
+    const awaiting = live.some(pty => pty.awaitingIdentity === 'provisional')
+    if (awaiting) {
+      this.beforeBinding ??= { read: new Map(), visible: new Set() }
+      for (const id of this.beforeBinding.visible) {
+        if (!visible.has(id)) this.beforeBinding.read.set(id, now)
+      }
+      this.beforeBinding.visible = visible
+    } else this.beforeBinding = undefined
     const retained = new Set(live.map((pty) => pty.ptyId))
     for (const [id, state] of this.sessions) {
       if (retained.has(id)) continue
@@ -112,13 +122,36 @@ export class NotificationTracker {
       const disabled = state.current && (state.current.kind === 'needs-input' ? !prefs.needsInput : !prefs.turnFinished)
       const tooDetailed = state.posted && detailRank[state.posted] > detailRank[prefs.detail]
       if (viewing || disabled || (tightened && (state.pending || tooDetailed))) this.withdraw(state)
+      if (pty.awaitingIdentity) {
+        this.withdraw(state)
+        this.primeInput(state, pty, now)
+        continue
+      }
       this.observe(state, pty, corrected || inputEnabled, corrected || finishEnabled)
+    }
+  }
+
+  bindInitial(ptyId: string, from: string, to: string): void {
+    const state = this.sessions.get(ptyId)
+    if (state?.id !== from) return
+    state.id = to
+    const readAt = this.beforeBinding?.visible.has(to) ? Date.now() : this.beforeBinding?.read.get(to) ?? 0
+    state.seenThrough = Math.max(state.seenThrough, readAt)
+  }
+
+  private primeInput(state: Session, pty: NotificationLiveSession, now: number): void {
+    if (pty.inputRequestedAt !== null) {
+      state.unconfirmedInputAt ??= pty.inputRequestedAt
+    } else if (state.unconfirmedInputAt !== undefined) {
+      state.answered = { through: now, at: state.unconfirmedInputAt }
+      state.unconfirmedInputAt = undefined
     }
   }
 
   read(ids: readonly string[]): void {
     if (this.sessions.size === 0 || ids.length === 0) return
     const read = new Set(ids)
+    if (this.beforeBinding) for (const id of read) this.beforeBinding.read.set(id, Date.now())
     for (const state of this.sessions.values()) {
       if (!read.has(state.id)) continue
       state.seenThrough = Date.now()
@@ -129,11 +162,15 @@ export class NotificationTracker {
   /** At quit the helper may retain a delivered banner for a later launch to open. */
   dispose(): void {
     this.disposed = true
+    this.beforeBinding = undefined
     for (const state of this.sessions.values()) this.cancel(state)
     this.sessions.clear()
   }
 
   private observe(state: Session, pty: NotificationLiveSession, inputEnabled: boolean, finishEnabled: boolean): void {
+    const unconfirmedAt = state.unconfirmedInputAt
+    state.unconfirmedInputAt = undefined
+    if (unconfirmedAt !== undefined && pty.inputRequestedAt === null) state.answered = { through: Date.now(), at: unconfirmedAt }
     const meta = pty.meta
     if (meta && (meta.sessionId !== state.id || meta.agent !== pty.agent || meta.provisional || meta.codexSubagent)) {
       state.current = undefined
@@ -145,30 +182,39 @@ export class NotificationTracker {
     const parsed = meta?.notificationEvent
     if (state.hadRuntime && pty.inputRequestedAt === null && state.current?.kind === 'needs-input') {
       // Explicit input cleared the PTY signal. A delayed rollout of that question can still arrive.
-      state.answered = { through: Date.now(), sourceId: state.current.sourceId }
+      state.answered = { through: Date.now(), at: state.current.at, sourceId: state.current.sourceId }
       this.withdraw(state)
       state.current = undefined
     }
     state.hadRuntime = pty.agent === 'codex' && pty.inputRequestedAt !== null
+    const boundary = codexTurnBoundary(meta)
+    const answer = meta?.lastInputAnswer
     const runtime = pty.agent === 'codex' && pty.inputRequestedAt !== null &&
-      pty.inputRequestedAt > (state.answered?.through ?? 0) &&
+      pty.inputRequestedAt >= boundary && pty.inputRequestedAt > (state.answered?.through ?? 0) &&
       inputRequestedAt(meta, pty.inputRequestedAt) === pty.inputRequestedAt
-    state.runtimeAt = runtime ? state.runtimeAt ?? pty.inputRequestedAt : null
+    state.runtimeAt = runtime ? state.runtimeAt ?? unconfirmedAt ?? pty.inputRequestedAt : null
+    // A newer receipt can be a repeat of an OSC already superseded by the indexed turn boundary.
+    const runtimeAt = state.runtimeAt !== null && state.runtimeAt >= boundary ? state.runtimeAt : null
     let question = parsed?.kind === 'needs-input' ? parsed : undefined
-    if (question && state.answered && question.at <= state.answered.through &&
-      (!state.answered.sourceId || state.answered.sourceId === question.sourceId)) {
+    if (question && state.answered && question.at <= state.answered.through && sameQuestion(state.answered, question, boundary, answer)) {
       remember(state, question.kind, question.sourceId, question.at)
-      state.answered.sourceId ??= question.sourceId
+      state.answered.sourceId = question.sourceId
+      state.answered.at = question.at
+      question = undefined
+    }
+    if (question && runtimeAt !== null && runtimeAt > question.at && !sameQuestion(question, { at: runtimeAt }, boundary, answer)) {
+      // A completed task can leave its call open in the rollout. Its later terminal prompt belongs
+      // to the new episode even while the old call is still listed.
       question = undefined
     }
     const finished = parsed?.kind === 'turn-finished' ? parsed : undefined
-    const hasQuestion = question !== undefined || state.runtimeAt !== null
+    const hasQuestion = question !== undefined || runtimeAt !== null
     if (hasQuestion && finished) {
       // An OSC prompt can follow a completed Codex turn. Answering it must not replay that completion.
       remember(state, finished.kind, finished.sourceId, finished.at)
     }
     const event = hasQuestion ? question : finished
-    const at = event?.at ?? state.runtimeAt
+    const at = event?.at ?? runtimeAt
     if (at === null) {
       state.current = undefined
       this.withdraw(state)
@@ -176,17 +222,27 @@ export class NotificationTracker {
     }
     const kind = event?.kind ?? 'needs-input'
     const fresh = remember(state, kind, event?.sourceId ?? 'runtime', at)
-    if (state.current && sameEpisode(state.current, kind, event?.sourceId)) {
-      state.current.sourceId ??= event?.sourceId
+    const next: Episode = { kind, sourceId: event?.sourceId, at }
+    if (state.current?.kind === kind && (kind === 'needs-input' ? sameQuestion(state.current, next, boundary, answer) :
+      state.current.sourceId === next.sourceId)) {
+      if (!state.current.sourceId && event) {
+        state.current.sourceId = event.sourceId
+        state.current.at = event.at
+        if (state.posted) this.host.matchedQuestion(state.id, event)
+      }
       return
     }
     this.withdraw(state)
-    state.current = { kind, sourceId: event?.sourceId }
-    if (!fresh || state.wasVisible || at <= state.seenThrough || at < state.startedAt) return
+    state.current = next
+    // A later rollout or repeated OSC can name a question the terminal showed before its identity
+    // was confirmed. Use its first observed time for read/enable cutoffs.
+    const occurred = kind === 'needs-input' && unconfirmedAt !== undefined && sameQuestion({ at: unconfirmedAt }, next, boundary, answer)
+      ? Math.min(at, unconfirmedAt) : at
+    if (!fresh || state.wasVisible || occurred <= state.seenThrough || occurred < state.startedAt) return
     if (kind === 'needs-input') {
-      if (!this.prefs.needsInput || inputEnabled || at <= this.inputSince) return
+      if (!this.prefs.needsInput || inputEnabled || occurred <= this.inputSince) return
     } else if (!this.prefs.turnFinished || finishEnabled || at <= this.finishSince) return
-    this.deliver(state, pty, kind, event)
+    this.deliver(state, pty, next, event)
   }
 
   private cancel(state: Session): void {
@@ -201,18 +257,19 @@ export class NotificationTracker {
     this.host.clear(state.id)
   }
 
-  private deliver(state: Session, pty: NotificationLiveSession, kind: Kind, event?: ConversationNotificationEvent): void {
+  private deliver(state: Session, pty: NotificationLiveSession, episode: Episode, event?: ConversationNotificationEvent): void {
+    const { kind } = episode
     const pending: NonNullable<Session['pending']> = {}
     state.pending = pending
     const detail = this.prefs.detail
     const agent = pty.agent === 'claude' ? 'Claude Code' : 'Codex'
     const title = kind === 'needs-input' ? agent + ' needs input' : agent + ' finished a turn'
-    const name = detail === 'generic' ? '' : pty.meta?.title ?? ''
+    const name = detail === 'generic' ? '' : shortBannerText(pty.meta?.title ?? '') ?? ''
     const post = (snippet: string | null): void => {
       if (state.pending !== pending) return
       this.cancel(state)
       state.posted = snippet ? 'preview' : name ? 'title' : 'generic'
-      this.host.post(state.id, kind, title, [name, snippet].filter(Boolean).join('\n'))
+      this.host.post(state.id, kind, title, [name, snippet].filter(Boolean).join('\n'), episode)
     }
     const ready = (): void => {
       if (detail !== 'preview' || !pty.meta || !event) return post(null)
@@ -223,7 +280,21 @@ export class NotificationTracker {
         post(null)
       }
     }
-    if (kind === 'turn-finished' && pty.agent === 'codex') pending.timer = setTimeout(ready, CODEX_FINISH_DELAY_MS)
-    else ready()
+    const checked = (owns: boolean): void => {
+      if (state.pending !== pending) return
+      if (owns) ready()
+      else this.cancel(state)
+    }
+    const verify = (): void => {
+      try {
+        const owns = this.host.owns(pty, () => state.pending === pending)
+        if (typeof owns === 'boolean') checked(owns)
+        else void owns.then(checked, () => checked(false))
+      } catch {
+        checked(false)
+      }
+    }
+    if (kind === 'turn-finished' && pty.agent === 'codex') pending.timer = setTimeout(verify, CODEX_FINISH_DELAY_MS)
+    else verify()
   }
 }

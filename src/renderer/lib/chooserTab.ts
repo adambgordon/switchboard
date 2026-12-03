@@ -1,6 +1,6 @@
 // Type-only: paneModel imports `isChooserTab`, so a value import here would be a cycle.
 import type { PaneLayout } from './paneModel'
-import type { AgentKind } from '@shared/types'
+import type { AgentKind, WindowInit } from '@shared/types'
 
 /**
  * The new-conversation chooser, as a tab.
@@ -33,6 +33,28 @@ export function newConversationTarget(
 ): { kind: 'focus'; id: string } | { kind: 'open' } {
   const active = focusedTab(layout)
   return active !== null && isChooserTab(active) ? { kind: 'focus', id: active } : { kind: 'open' }
+}
+
+/** The user requested this in the originating window. Initializing its destination must not
+ * interrupt a later visit, including one to a different window. */
+export async function initializeChooserWindow(init: NonNullable<WindowInit['newConversation']>, actions: {
+  current(): boolean
+  openChooser(preselect: string | null): void
+  startAgent(cwd: string, agent: AgentKind): Promise<{ sessionId: string }>
+  showTerminal(sessionId: string): void
+}): Promise<void> {
+  if (!init.agent || init.preselect === null) {
+    actions.openChooser(init.preselect)
+    return
+  }
+  let session: { sessionId: string }
+  try {
+    session = await actions.startAgent(init.preselect, init.agent)
+  } catch {
+    if (actions.current()) actions.openChooser(init.preselect)
+    return
+  }
+  if (actions.current()) actions.showTerminal(session.sessionId)
 }
 
 function focusedTab(layout: PaneLayout): string | null {

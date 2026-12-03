@@ -165,6 +165,12 @@ describe('cleanTitle', () => {
     expect(cleaned).not.toContain('second line')
   })
 
+  it('keeps complete emoji on either side of the 80-unit title boundary', () => {
+    expect(cleanTitle('a'.repeat(78) + '😀z')).toBe('a'.repeat(78) + '😀')
+    expect(cleanTitle('a'.repeat(79) + '😀z')).toBe('a'.repeat(79))
+    expect(cleanTitle('a'.repeat(80) + '😀z')).toBe('a'.repeat(80))
+  })
+
   it('collapses internal whitespace', () => {
     expect(cleanTitle('hello     there   world')).toBe('hello there world')
   })

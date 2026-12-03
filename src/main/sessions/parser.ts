@@ -203,7 +203,10 @@ export function cleanTitle(raw: string): string {
   s = s.replace(/\s+/g, ' ').trim()
 
   if (s.length === 0) return ''
-  if (s.length > TITLE_MAX) s = s.slice(0, TITLE_MAX).trimEnd()
+  if (s.length > TITLE_MAX) {
+    const end = s.codePointAt(TITLE_MAX - 1)! > 0xffff ? TITLE_MAX - 1 : TITLE_MAX
+    s = s.slice(0, end).trimEnd()
+  }
   return s
 }
 

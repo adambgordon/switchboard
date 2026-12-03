@@ -82,8 +82,9 @@ import { loadTabWorkspace, TabWorkspaceStore } from './tabWorkspaceStore'
 import { NavigationCoordinator } from './navigation'
 import type { NavigationVisit } from '../shared/navigation'
 import { DesktopNotifications } from './desktopNotifications'
-import { notificationDestination, notificationLiveSessions } from './notificationLive'
+import { namedNotificationIds, notificationDestination, notificationLiveSessions, settleNotificationIndex } from './notificationLive'
 import { NotificationTracker } from './notificationTracker'
+import { NotificationRestore } from './notificationRestore'
 import { notificationClickId, sendNotificationCommand } from './notificationSender'
 import { readNotificationPreview } from './sessions/notificationPreview'
 
@@ -107,15 +108,13 @@ export function initializeTabWorkspace(
   )
   tabWorkspace.excludeSessions(hiddenSessionIds)
   const primary = tabWorkspace.takePrimary()
-  restoringNotificationWorkspace = primary !== null
+  notificationRestore.waitingForLayouts = primary !== null
   return primary
 }
 
 export function registerTabWindow(webContentsId: number, layout: PersistedTabLayout | null): void {
-  if (layout) {
-    tabWorkspace?.register(webContentsId, layout)
-    awaitingRestoredTabReports.set(webContentsId, new Set(layout.panes.flatMap(p => p.sessionIds)))
-  }
+  if (layout) tabWorkspace?.register(webContentsId, layout)
+  notificationRestore.register(webContentsId, layout?.panes.flatMap(p => p.sessionIds))
 }
 
 export function flushTabWorkspace(): void {
@@ -219,6 +218,7 @@ let notificationTracker: NotificationTracker | null = null
 let indexedConversations = new Map<string, ConversationMeta>()
 let notificationIndexSettled = false
 const visibleConversations = new Map<number, Set<string>>()
+const initialNotificationBindings = new Map<string, { from: string; to: string }>()
 // The first observed identity can itself be a correction of a resumed terminal. Events before the
 // correction cannot be attributed to that terminal, even if its previous identity never qualified.
 const correctedNotificationPtys = new Map<string, number>()
@@ -226,13 +226,12 @@ const emptyVisible: ReadonlySet<string> = new Set()
 let focusedNotificationWindow: number | null = null
 let startupClick: string | null = null
 let pendingNotificationVisit: { sessionId: string | null } | null = null
-let restoringNotificationWorkspace = false
-const awaitingRestoredTabReports = new Map<number, ReadonlySet<string>>()
+const notificationRestore = new NotificationRestore()
 
 function syncNotifications(sessions?: readonly PtySession[]): void {
   if (!desktopNotifications?.enabled || !notificationTracker) return
-  const visible = focusedNotificationWindow === null ? emptyVisible :
-    visibleConversations.get(focusedNotificationWindow) ?? emptyVisible
+  const visible = namedNotificationIds(focusedNotificationWindow === null ? emptyVisible :
+    visibleConversations.get(focusedNotificationWindow) ?? emptyVisible, initialNotificationBindings)
   desktopNotifications.clear(visible)
   notificationTracker.sync(
     notificationLiveSessions(sessions ?? mgr?.list() ?? [], indexedConversations, hiddenSessionIds,
@@ -249,18 +248,27 @@ export function windowFocusChanged(windowId: number, focused: boolean): void {
   syncNotifications()
 }
 
+export function presentWindow(win: BrowserWindow): void {
+  notificationRestore.present(win.webContents.id, win, pendingNotificationVisit !== null)
+  revealNotificationWhenReady()
+}
+
 function revealNotificationWhenReady(): void {
   if (!pendingNotificationVisit || !openWindow) return
   const { sessionId } = pendingNotificationVisit
   const destination = notificationDestination(sessionId, sessionId !== null && indexedConversations.has(sessionId),
     hiddenSessionIds, notificationIndexSettled)
   if (destination === 'wait') return
-  if (destination === 'reveal' && sessionId !== null &&
-      (restoringNotificationWorkspace || [...awaitingRestoredTabReports.values()].some(ids => ids.has(sessionId)))) return
+  if (destination === 'drop') {
+    pendingNotificationVisit = null
+    return
+  }
+  const win = notificationRestore.windowForReveal(
+    sessionId, BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().at(-1), openWindow
+  )
+  if (!win) return
   pendingNotificationVisit = null
-  if (destination === 'drop') return
-  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().at(-1) ?? openWindow()
-  if (sessionId !== null) navigation.reveal(win.webContents.id, sessionId, 'persistent')
+  if (sessionId !== null) navigation.reveal(win.webContents.id, sessionId, 'persistent', 'notification')
   else {
     if (win.isMinimized()) win.restore()
     win.show()
@@ -291,14 +299,16 @@ function initializeNotifications(): void {
   const label = process.env.SWITCHBOARD_DEV_LABEL?.trim().replace(/[^a-z0-9._-]/gi, '-') || 'default'
   const file = app.isPackaged ? 'notifications.json' : 'notifications-dev-' + label + '.json'
   const service = new DesktopNotifications(join(app.getPath('userData'), file),
-    bundle ? request => sendNotificationCommand(bundle, request) : null,
+    bundle ? sendNotificationCommand.bind(null, bundle) : null,
     state => broadcast(IPC.notificationChanged, state), () => {
       if (service.enabled) syncNotifications()
       else notificationTracker?.sync([], emptyVisible, service.state.preferences)
     })
   desktopNotifications = service
   notificationTracker = new NotificationTracker({
-    post: (id, kind, title, body) => service.post(id, kind, title, body),
+    owns: (pty, pending) => mgr?.ownsNotificationSession(pty.ptyId, pty.sessionId, pending) ?? false,
+    post: (id, kind, title, body, evidence) => service.post(id, kind, title, body, evidence),
+    matchedQuestion: (id, event) => service.matchedQuestion(id, event),
     clear: id => service.clear([id]),
     preview: async (meta, event) => {
       const file = await (meta.agent === 'claude' ? resolveSessionFile(meta.sessionId) : resolveCodexFile(meta.sessionId))
@@ -350,7 +360,7 @@ function setWindowTabs(wcId: number, sessionIds: string[]): void {
   const releases = reconcileWindowTabs(tabOwner, wcId, sessionIds.filter((id) => !isHidden(id)), pendingTabClaims)
   for (const { ownerId, sessionId } of releases) sendToWindow(ownerId, IPC.tabRelease, sessionId)
   emitTabsElsewhere()
-  if (awaitingRestoredTabReports.delete(wcId)) revealNotificationWhenReady()
+  if (notificationRestore.reported(wcId)) revealNotificationWhenReady()
 }
 
 function sendToWindow(wcId: number | null, channel: string, ...args: unknown[]): boolean {
@@ -485,8 +495,8 @@ function cursorInWindow(wcId: number): boolean {
 export function releaseWindow(webContentsId: number, preserveTabs = false): void {
   visibleConversations.delete(webContentsId)
   if (focusedNotificationWindow === webContentsId) focusedNotificationWindow = null
-  awaitingRestoredTabReports.delete(webContentsId)
-  if (!BrowserWindow.getAllWindows().some(w => !w.isDestroyed())) restoringNotificationWorkspace = false
+  notificationRestore.closed(webContentsId)
+  if (!BrowserWindow.getAllWindows().some(w => !w.isDestroyed())) notificationRestore.waitingForLayouts = false
   mgr?.releaseOutputPause(`renderer:${webContentsId}`)
   for (const [requestId, pending] of pendingSnapshots) {
     if (pending.ownerId !== webContentsId) continue
@@ -654,7 +664,7 @@ const conversationIndex = new LatestTask(
     })
     // Only a pass that completed may close the launch window and forget unlisted files.
     store.endPass()
-    notificationIndexSettled = freshAtStart && store.pendingCount() === 0
+    notificationIndexSettled = settleNotificationIndex(freshAtStart, store.pendingCount(), () => void reindexAndBroadcast())
     return retainHiddenSessions(snapshot, hiddenSessionIds)
   },
   (snapshot) => {
@@ -708,11 +718,7 @@ const conversationIndex = new LatestTask(
     for (const group of groups) for (const conversation of group.conversations) byId.set(conversation.sessionId, conversation)
     indexedConversations = byId
     mgr?.setTurnSnapshots(byId)
-    desktopNotifications?.reconcile(byId, hiddenSessionIds, notificationIndexSettled, id => {
-      const pty = mgr?.findBySession(id)
-      return pty?.agent === 'codex' && pty.inputRequestedAt !== null && !pty.provisional &&
-        mgr?.confirmedCodexSession(pty.ptyId) === true
-    })
+    desktopNotifications?.reconcile(byId, hiddenSessionIds, notificationIndexSettled)
     syncNotifications()
     revealNotificationWhenReady()
     const sig = JSON.stringify(snapshot)
@@ -969,6 +975,7 @@ export function registerIpc(): void {
   // that set for PTYs currently alive.
   mgr.on('exit', (ptyId: string, code: number | null, sessionId: string, provisional: boolean) => {
     correctedNotificationPtys.delete(ptyId)
+    initialNotificationBindings.delete(ptyId)
     boundTabReservations.discardPty(ptyId)
     ptyOwner.delete(ptyId)
     if (provisional) navigation.retire(sessionId)
@@ -983,7 +990,10 @@ export function registerIpc(): void {
   // stays put, while terminal-owned state — selection, current stop, surface, rail position — follows the
   // terminal). See PtyBindKind.
   mgr.on('bound', (ptyId: string, oldId: string, newId: string, kind: PtyBindKind) => {
-    if (kind === 'correction') correctedNotificationPtys.set(ptyId, Date.now())
+    if (kind === 'initial') {
+      initialNotificationBindings.set(ptyId, { from: oldId, to: newId })
+      notificationTracker?.bindInitial(ptyId, oldId, newId)
+    } else correctedNotificationPtys.set(ptyId, Date.now())
     boundTabReservations.discardPty(ptyId)
     const tabWindow = retireInitialTabClaim(
       tabOwner,
@@ -1220,7 +1230,7 @@ export function registerIpc(): void {
         collapseRail: true
       })
     }
-    restoringNotificationWorkspace = false
+    notificationRestore.waitingForLayouts = false
     revealNotificationWhenReady()
   })
   ipcMain.on(IPC.tabWorkspaceClear, () => tabWorkspace?.clear())
@@ -1242,7 +1252,7 @@ export function registerIpc(): void {
     navigation.complete(e.sender.id, requestId, visit)
   })
   ipcMain.handle(IPC.navigationStateGet, () => navigation.availability)
-  ipcMain.handle(IPC.notificationSettings, () => desktopNotifications!.settings())
+  ipcMain.handle(IPC.notificationSettings, (_e, waitForAccess: unknown) => desktopNotifications!.settings(waitForAccess === true))
   ipcMain.handle(IPC.notificationUpdate, (_e, patch: unknown) => desktopNotifications!.update(patch))
   ipcMain.handle(IPC.notificationTest, () => desktopNotifications!.test())
   ipcMain.on(IPC.notificationVisible, (e, ids: unknown) => {
@@ -1252,8 +1262,8 @@ export function registerIpc(): void {
   })
   ipcMain.on(IPC.notificationRead, (_e, ids: unknown) => {
     if (!Array.isArray(ids)) return
-    const read = ids.filter((id): id is string => typeof id === 'string' && !!id)
-    notificationTracker?.read(read)
+    const read = namedNotificationIds(new Set(ids.filter((id): id is string => typeof id === 'string' && !!id)), initialNotificationBindings)
+    notificationTracker?.read([...read])
     desktopNotifications?.clear(read)
   })
   ipcMain.on(IPC.conversationResume, (e, sessionId: string) => {
@@ -1336,7 +1346,7 @@ export function registerIpc(): void {
   ipcMain.on(IPC.menuSetTabsEnabled, (_e, enabled: unknown) => {
     setTabsMenuEnabled(enabled === true)
     if (enabled === false) {
-      restoringNotificationWorkspace = false
+      notificationRestore.waitingForLayouts = false
       revealNotificationWhenReady()
     }
   })

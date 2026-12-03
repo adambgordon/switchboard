@@ -95,10 +95,13 @@ function assistantText(message: Row): string {
   }).join(' ')
 }
 
-function preview(text: string): string | null {
+const BANNER_TEXT_LIMIT = 140
+
+export function shortBannerText(text: string): string | null {
   const plain = stripVTControlCharacters(text).replace(/[\s\p{Cc}]+/gu, ' ').trim()
-  const chars = Array.from(plain)
-  return chars.length > 140 ? chars.slice(0, 139).join('') + '…' : plain || null
+  // Two UTF-16 units per code point suffice to detect overflow even in an all-emoji title.
+  const chars = Array.from(plain.slice(0, 2 * (BANNER_TEXT_LIMIT + 1)))
+  return chars.length > BANNER_TEXT_LIMIT ? chars.slice(0, BANNER_TEXT_LIMIT - 1).join('') + '…' : plain || null
 }
 
 /** Match the exact source event before reading its prose. The caller supplies whole JSONL lines. */
@@ -119,16 +122,16 @@ export function notificationPreview(
       if (!payload) continue
       const found = codexNotificationEvent(row.type, payload, at, line)
       if (found?.sourceId !== target.sourceId || found.kind !== target.kind) continue
-      if (target.kind === 'needs-input') return preview(firstQuestion(payload.arguments))
-      return typeof payload.last_agent_message === 'string' ? preview(payload.last_agent_message) : null
+      if (target.kind === 'needs-input') return shortBannerText(firstQuestion(payload.arguments))
+      return typeof payload.last_agent_message === 'string' ? shortBannerText(payload.last_agent_message) : null
     }
     const message = record(row.message)
     if (!message) continue
     const tool = claudeBlockingTool(message)
     const found = claudeNotificationEvent(row, tool, at, line)
     if (found?.sourceId !== target.sourceId || found.kind !== target.kind) continue
-    if (target.kind === 'needs-input') return preview(firstQuestion(tool?.input))
-    if (typeof message.id !== 'string' || !message.id) return preview(assistantText(message))
+    if (target.kind === 'needs-input') return shortBannerText(firstQuestion(tool?.input))
+    if (typeof message.id !== 'string' || !message.id) return shortBannerText(assistantText(message))
     // Claude can write the prose and terminal stop on separate lines of the same response.
     const parts: string[] = []
     for (const earlier of rows.slice(0, index + 1)) {
@@ -139,7 +142,7 @@ export function notificationPreview(
         if (part && part !== parts.at(-1)) parts.push(part)
       }
     }
-    return preview(parts.join(' '))
+    return shortBannerText(parts.join(' '))
   }
   return null
 }

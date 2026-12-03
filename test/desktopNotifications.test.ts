@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopNotifications } from '../src/main/desktopNotifications'
+import { NotificationTracker } from '../src/main/notificationTracker'
+import { extractCodexMetaFromText } from '../src/main/sessions/codexParser'
+import { extractTurnState } from '../src/main/sessions/parser'
 import { notificationDestination, notificationLiveSessions } from '../src/main/notificationLive'
 import type { SenderRequest } from '../src/main/notificationSender'
 import type { NotificationPermission } from '../src/shared/notifications'
@@ -21,12 +24,22 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 function desktop(send?: (request: SenderRequest) => Promise<NotificationPermission>) {
   const requests: SenderRequest[] = []
   const changed = vi.fn()
-  const service = new DesktopNotifications(file, async request => {
+  const service = new DesktopNotifications(file, async (request, handoff) => {
+    handoff?.take()
     requests.push(request)
     return send ? send(request) : 'authorized'
   }, changed, noop)
   const posts = () => requests.filter((r): r is Extract<SenderRequest, { op: 'post' }> => r.op === 'post')
   return { service, requests, posts, changed }
+}
+
+function trackerFor(service: DesktopNotifications, owns: () => boolean | Promise<boolean> = () => true) {
+  return new NotificationTracker({
+    owns,
+    post: (id, kind, title, body, evidence) => service.post(id, kind, title, body, evidence),
+    matchedQuestion: (id, event) => service.matchedQuestion(id, event),
+    clear: id => service.clear([id]), preview: async () => null
+  })
 }
 
 describe('desktop notification delivery', () => {
@@ -44,13 +57,115 @@ describe('desktop notification delivery', () => {
   })
 
   it('leaves the previous preference in force and reports an unsaved opt-in', async () => {
+    const { service, requests, changed } = desktop()
+    const accepted = (await service.update({ detail: 'generic' })).preferences
     mkdirSync(file + '.tmp')
-    const { service, requests } = desktop()
-    const result = await service.update({ needsInput: true })
-    expect(result.preferences.needsInput).toBe(false)
+    const result = await service.update({ needsInput: true, detail: 'preview' })
+    expect(result.preferences).toEqual(accepted)
     expect(result.error).toMatch(/save/)
-    expect((await service.settings()).error).toMatch(/save/)
+    expect((await service.settings(true)).error).toMatch(/save/)
+    rmSync(file + '.tmp', { recursive: true })
+    const recovered = await service.settings(true)
+    expect(recovered.error).toBeNull()
+    expect(recovered.preferences).toEqual(accepted)
+    expect(changed).toHaveBeenLastCalledWith(recovered)
+    expect(JSON.parse(readFileSync(file, 'utf8')).preferences).toEqual(accepted)
     expect(requests).toEqual([])
+  })
+
+  it.each(['check', 'edit'])('keeps a rejected opt-out visible through a successful withdrawal until an explicit %s', async (recovery) => {
+    const { service, posts, requests, changed } = desktop(async request => {
+      // Only the preference write fails. The cleanup that follows it can write to disk.
+      if (request.op === 'remove') rmSync(file + '.tmp', { recursive: true })
+      return 'authorized'
+    })
+    const accepted = (await service.update({ needsInput: true, detail: 'preview' })).preferences
+    service.post('one', 'needs-input', 'Question', 'Current preview')
+    await settle()
+    mkdirSync(file + '.tmp')
+    changed.mockClear()
+    const rejected = await service.update({ needsInput: false })
+    expect(requests.at(-1)).toEqual({ op: 'remove', ids: [posts()[0].id] })
+    expect(rejected.preferences).toEqual(accepted)
+    expect(rejected.error).toMatch(/couldn’t save.*change/i)
+    expect((await service.settings()).error).toBe(rejected.error)
+    expect((await service.update({ needsInput: true })).error).toBe(rejected.error)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ preferences: accepted, delivered: [], remove: [] })
+    expect(changed.mock.calls.map(([state]) => state.error)).toEqual([rejected.error])
+    const next = recovery === 'edit'
+      ? await service.update({ detail: 'generic' })
+      : await service.settings(true)
+    expect(next.error).toBeNull()
+    expect(next.preferences).toEqual({ ...accepted, detail: recovery === 'edit' ? 'generic' : 'preview' })
+  })
+
+  it('clears a delivery-only storage error on the next successful delivery write', async () => {
+    const { service } = desktop()
+    await service.update({ needsInput: true })
+    mkdirSync(file + '.tmp')
+    service.post('one', 'needs-input', 'Question', '')
+    expect(service.state.error).toMatch(/save.*delivery state/i)
+    rmSync(file + '.tmp', { recursive: true })
+    service.post('two', 'needs-input', 'Question', '')
+    await settle()
+    expect(service.state.error).toBeNull()
+  })
+
+  it('keeps an outstanding withdrawal error after a rejected edit recovers', async () => {
+    const { service, changed } = desktop(async request => {
+      if (request.op === 'remove') throw new Error('Sender unavailable')
+      return 'authorized'
+    })
+    await service.update({ turnFinished: true })
+    service.post('one', 'turn-finished', 'Finished', '')
+    await settle()
+    mkdirSync(file + '.tmp')
+    expect((await service.update({ turnFinished: false })).error).toMatch(/save.*change/i)
+    rmSync(file + '.tmp', { recursive: true })
+    changed.mockClear()
+    const recovered = await service.settings(true)
+    expect(recovered.preferences.turnFinished).toBe(true)
+    expect(recovered.error).toMatch(/clear a banner/)
+    expect(changed.mock.calls.map(([state]) => state.error)).toEqual([recovered.error])
+  })
+
+  it('gives another window the saved choices while a pending preview can still be withdrawn', async () => {
+    let connect!: () => void
+    const connecting = new Promise<void>(resolve => { connect = resolve })
+    const received: string[] = []
+    const service = new DesktopNotifications(file, async (op, handoff) => {
+      if (op.op === 'post') {
+        await connecting
+        if (handoff!.take()) received.push(op.body)
+      }
+      return 'authorized'
+    }, noop, noop)
+    await service.update({ needsInput: true, detail: 'preview' })
+    service.post('one', 'needs-input', 'Question', 'private excerpt')
+    await settle()
+    const initial = vi.fn()
+    const checked = vi.fn()
+    const requests: Promise<unknown>[] = [service.settings().then(initial), service.settings(true).then(checked)]
+    try {
+      await settle()
+      expect(initial).toHaveBeenCalledWith(expect.objectContaining({
+        preferences: { needsInput: true, turnFinished: false, detail: 'preview' }
+      }))
+      expect(checked).not.toHaveBeenCalled()
+      requests.push(service.update({ detail: 'generic' }), service.update({ needsInput: false }))
+      const otherWindow = vi.fn()
+      requests.push(service.settings().then(otherWindow))
+      await settle()
+      expect(otherWindow).toHaveBeenCalledWith(expect.objectContaining({
+        preferences: { needsInput: false, turnFinished: false, detail: 'generic' }
+      }))
+      expect(checked).not.toHaveBeenCalled()
+    } finally {
+      connect()
+      await Promise.all(requests)
+    }
+    expect(checked).toHaveBeenCalledWith(service.state)
+    expect(received).toEqual([])
   })
 
   it('saves no banner text and consumes a surviving click exactly once across restarts', async () => {
@@ -119,6 +234,64 @@ describe('desktop notification delivery', () => {
     expect(second.service.claim(id)).toBeNull()
   })
 
+  it('clears a withdrawal error after Check access succeeds with both kinds disabled', async () => {
+    let fail = true
+    const { service, requests } = desktop(async r => {
+      if (r.op === 'remove' && fail) throw Error('offline')
+      return 'authorized'
+    })
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'input', '')
+    await settle()
+    expect((await service.update({ needsInput: false })).error).toMatch(/clear a banner/)
+    fail = false
+    expect((await service.settings(true)).error).toBeNull()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'remove', 'remove'])
+  })
+
+  it('clears an obsolete posting error on opt-out and retries a pending withdrawal', async () => {
+    let fail = true
+    const { service, requests } = desktop(async r => {
+      if (r.op === 'post' || (r.op === 'remove' && fail)) throw Error('offline')
+      return 'authorized'
+    })
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'input', '')
+    await settle()
+    expect(service.state.error).toMatch(/clear a banner/)
+    fail = false
+    expect((await service.update({ needsInput: false })).error).toBeNull()
+    expect((await service.settings()).error).toBeNull()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'remove', 'remove'])
+  })
+
+  it('clears a past post failure on opt-out after the banner was already withdrawn', async () => {
+    const { service, requests } = desktop(async r => {
+      if (r.op === 'post') throw Error('offline')
+      return 'authorized'
+    })
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'input', '')
+    await settle()
+    expect(service.state.error).toMatch(/send the notification/)
+    expect((await service.update({ needsInput: false })).error).toBeNull()
+    expect((await service.settings()).error).toBeNull()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'remove'])
+  })
+
+  it('keeps a post failure arriving after opt-out out of Settings and withdraws the uncertain delivery', async () => {
+    let fail!: (err: Error) => void
+    const { service, requests } = desktop(r => r.op === 'post'
+      ? new Promise((_, reject) => { fail = reject }) : Promise.resolve('authorized'))
+    await service.update({ needsInput: true })
+    service.post('one', 'needs-input', 'input', '')
+    await settle()
+    const disabled = service.update({ needsInput: false })
+    fail(new Error('offline'))
+    expect((await disabled).error).toBeNull()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'remove'])
+  })
+
   it('observes a grant made outside the running app on the next qualifying event', async () => {
     let permission: NotificationPermission = 'denied'
     const { service, posts, requests } = desktop(async () => permission)
@@ -145,22 +318,81 @@ describe('desktop notification delivery', () => {
     await settle()
   })
 
-  it('clears old unviewed events when the index observes a later turn, and always clears delegated sessions', async () => {
+  it('reconciles restored completions after later work or interruption and keeps the same completed turn', async () => {
     const { service, posts } = desktop()
     await service.update({ turnFinished: true })
-    for (const id of ['old', 'current', 'hidden']) service.post(id, 'turn-finished', id, '')
+    for (const id of ['old', 'interrupted', 'current', 'hidden', 'handoff']) service.post(id, 'turn-finished', id, '')
     await settle()
+    service.dispose()
+    const restored = desktop()
     const later = Date.now() + 1000
+    const handedOff = extractTurnState([
+      { type: 'assistant', timestamp: new Date(later - 5000).toISOString(), message: { id: 'response', stop_reason: 'end_turn' } },
+      { type: 'system', subtype: 'informational', timestamp: new Date(later).toISOString(),
+        content: 'Backgrounding after the current tool finishes' }
+    ].map(r => JSON.stringify(r)).join('\n'))
+    expect(handedOff).toMatchObject({ turnState: 'awaiting', turnEndedAt: later, lastActivityAt: later - 5000 })
+    expect(handedOff.notificationEvent).toBeUndefined()
     const index = new Map<string, ConversationMeta>([
-      ['old', { turnState: 'in_progress', lastActivityAt: later } as ConversationMeta],
-      ['current', { turnState: 'awaiting', turnEndedAt: later } as ConversationMeta]
+      // Codex task_started clears the old completion before another message advances lastActivityAt.
+      ['old', { turnState: 'in_progress', lastActivityAt: 1 } as ConversationMeta],
+      ['interrupted', { turnState: 'awaiting', lastActivityAt: later } as ConversationMeta],
+      ['handoff', { ...handedOff, agent: 'claude' } as ConversationMeta],
+      ['current', { turnState: 'awaiting', lastActivityAt: later, turnEndedAt: later,
+        notificationEvent: { kind: 'turn-finished', sourceId: 'original', at: 1 } } as ConversationMeta]
     ])
-    service.reconcile(index, new Set(['hidden']), true, () => false)
-    expect(posts().map(p => service.claim(p.id)?.sessionId)).toEqual([undefined, 'current', undefined])
+    restored.service.reconcile(index, new Set(['hidden']), false)
+    await settle()
+    expect(restored.requests).toEqual([{ op: 'remove', ids: [posts()[3].id] }])
+    restored.service.reconcile(index, new Set(['hidden']), true)
+    expect(posts().map(p => restored.service.claim(p.id)?.sessionId)).toEqual([undefined, undefined, 'current', undefined, undefined])
     await settle()
   })
 
-  it('withdraws restored missing conversations only after indexing settles, preserving a live runtime question', async () => {
+  it('clears restored Codex questions and completions at a later task start even if an abandoned call keeps the old liveness', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(2000)
+    try {
+      const first = desktop()
+      await first.service.update({ needsInput: true, turnFinished: true })
+      first.service.post('question', 'needs-input', 'Question', '')
+      first.service.post('finished', 'turn-finished', 'Done', '')
+      first.service.post('equal', 'needs-input', 'Question', '')
+      await settle()
+      const iso = (at: number) => new Date(at).toISOString()
+      const index = new Map<string, ConversationMeta>()
+      for (const id of ['question', 'finished', 'equal']) {
+        const lines = [
+          { type: 'session_meta', payload: { cwd: '/work' } },
+          { type: 'event_msg', timestamp: iso(1000), payload: { type: 'user_message', message: 'Continue' } },
+          { type: 'response_item', timestamp: iso(1200), payload: { type: 'function_call', name: 'request_user_input', call_id: 'missing-answer' } },
+          { type: 'event_msg', timestamp: iso(1400), payload: { type: 'turn_aborted' } },
+          { type: 'event_msg', timestamp: iso(id === 'equal' ? 2000 : 2100), payload: { type: 'task_started' } }
+        ]
+        const meta = extractCodexMetaFromText(lines.map(line => JSON.stringify(line)).join('\n'), id, 2200, 1)!
+        expect(meta).toMatchObject({ turnState: 'awaiting_input', lastActivityAt: 1400 })
+        expect(meta.notificationEvent).toBeUndefined()
+        index.set(id, meta)
+      }
+      first.service.reconcile(index, new Set(), true)
+      await settle()
+      expect(first.requests.filter(r => r.op === 'remove')).toEqual([])
+      const [question, finished, equal] = first.posts().map(p => p.id)
+      first.service.dispose()
+      const restored = desktop()
+      restored.service.reconcile(index, new Set(), false)
+      await settle()
+      expect(restored.requests).toEqual([])
+      restored.service.reconcile(index, new Set(), true)
+      await settle()
+      expect(restored.requests).toEqual([{ op: 'remove', ids: [question, finished] }])
+      expect(restored.service.claim(equal)?.sessionId).toBe('equal')
+      await settle()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('withdraws every restored unlisted conversation once indexing settles', async () => {
     const first = desktop()
     await first.service.update({ needsInput: true, turnFinished: true, detail: 'preview' })
     first.service.post('deleted', 'turn-finished', 'private', 'reply')
@@ -170,17 +402,221 @@ describe('desktop notification delivery', () => {
     const [deleted, closed, live] = first.posts().map(p => p.id)
     first.service.dispose()
     const second = desktop()
-    const runtimeInput = (id: string) => id === 'live-question'
-    second.service.reconcile(new Map(), new Set(), false, runtimeInput)
+    second.service.reconcile(new Map(), new Set(), false)
     await settle()
     expect(second.requests).toEqual([])
-    second.service.reconcile(new Map(), new Set(), true, runtimeInput)
+    second.service.reconcile(new Map(), new Set(), true)
     await settle()
-    expect(second.requests).toEqual([{ op: 'remove', ids: [deleted, closed] }])
+    expect(second.requests).toEqual([{ op: 'remove', ids: [deleted, closed, live] }])
     expect(second.service.claim(deleted)).toBeNull()
     expect(second.service.claim(closed)).toBeNull()
-    expect(second.service.claim(live)?.sessionId).toBe('live-question')
+    expect(second.service.claim(live)).toBeNull()
     await settle()
+  })
+
+  it('keeps a live Codex banner when the rollout describes the same runtime question later', async () => {
+    const { service, requests, posts } = desktop()
+    await service.update({ needsInput: true })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const tracker = trackerFor(service)
+    try {
+      tracker.sync([], new Set(), service.state.preferences)
+      const lines = [
+        { type: 'session_meta', payload: { cwd: '/work', originator: 'codex-tui' } },
+        { type: 'event_msg', timestamp: new Date(1200).toISOString(), payload: { type: 'user_message', message: 'continue' } }
+      ]
+      const jsonl = lines.map(l => JSON.stringify(l)).join('\n')
+      function publish(text: string): void {
+        const meta = extractCodexMetaFromText(text, 'one', Date.now(), text.length)!
+        const index = new Map([['one', meta]])
+        service.reconcile(index, new Set(), true)
+        tracker.sync([{ ptyId: 'terminal', sessionId: 'one', startedAt: 1000, agent: 'codex',
+          inputRequestedAt: 1500, meta }], new Set(), service.state.preferences)
+      }
+      clock.mockReturnValue(2000)
+      publish(jsonl)
+      await settle()
+      const ask = JSON.stringify({ type: 'response_item', timestamp: new Date(3000).toISOString(),
+        payload: { type: 'function_call', name: 'request_user_input', call_id: 'call-1', arguments: '{}' } })
+      clock.mockReturnValue(3500)
+      publish(jsonl + '\n' + ask)
+      await settle()
+      expect(requests.map(r => r.op)).toEqual(['authorize', 'post'])
+      // Even an outstanding terminal request becomes unrouteable when its session disappears.
+      service.reconcile(new Map(), new Set(), true)
+      await settle()
+      expect(requests.at(-1)).toEqual({ op: 'remove', ids: [posts()[0].id] })
+      expect(service.claim(posts()[0].id)).toBeNull()
+    } finally {
+      clock.mockRestore()
+      tracker.dispose()
+    }
+  })
+
+  it.each(['posted', 'pending proof', 'new question'] as const)('saves the matched rollout time for restart (%s)', async mode => {
+    const { service, posts, requests } = desktop()
+    await service.update({ needsInput: true })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    let prove!: (owns: boolean) => void
+    const tracker = trackerFor(service, () => mode === 'pending proof' ? new Promise<boolean>(resolve => { prove = resolve }) : true)
+    try {
+      const iso = (at: number) => new Date(at).toISOString()
+      const rows: object[] = [
+        { type: 'session_meta', payload: { cwd: '/work' } },
+        { type: 'event_msg', timestamp: iso(1200), payload: { type: 'user_message', message: 'Please begin' } }
+      ]
+      const parse = () => extractCodexMetaFromText(rows.map(r => JSON.stringify(r)).join('\n'), 'one', 3500, 1)!
+      const publish = () => tracker.sync([{ ptyId: 'pty', sessionId: 'one', agent: 'codex', startedAt: 1000,
+        inputRequestedAt: 1500, meta: parse() }], new Set(), service.state.preferences)
+      const ask = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
+        payload: { type: 'function_call', name: 'request_user_input', call_id: id } })
+      tracker.sync([], new Set(), service.state.preferences)
+      clock.mockReturnValue(2000)
+      publish()
+      await settle()
+      expect(posts()).toHaveLength(mode === 'pending proof' ? 0 : 1)
+      // Timestamp the evidence by its source, even if the wall clock lags or the index arrives late.
+      clock.mockReturnValue(mode === 'pending proof' ? 2500 : 3500)
+      rows.push(ask(3000, 'first'))
+      publish()
+      if (mode === 'pending proof') prove(true)
+      await settle()
+      expect(requests.map(r => r.op)).toEqual(['authorize', 'post'])
+      const id = posts()[0].id
+      tracker.dispose()
+      service.dispose()
+      const restored = desktop()
+      if (mode === 'new question') {
+        rows.push({ type: 'response_item', timestamp: iso(3100), payload: { type: 'function_call_output', call_id: 'first' } },
+          ask(3200, 'second'))
+      }
+      restored.service.reconcile(new Map([['one', parse()]]), new Set(), true)
+      await settle()
+      expect(restored.requests).toEqual(mode === 'new question' ? [{ op: 'remove', ids: [id] }] : [])
+      expect(restored.service.claim(id)?.sessionId).toBe(mode === 'new question' ? undefined : 'one')
+      await settle()
+    } finally {
+      tracker.dispose()
+      clock.mockRestore()
+    }
+  })
+
+  it.each(['same', 'answer', 'turn', 'older stays open', 'same time different ID', 'reused ID'] as const)(
+    'reconciles a runtime banner when the call first reaches the index after quit (%s)', async mode => {
+      const { service, posts } = desktop()
+      await service.update({ needsInput: true })
+      const tracker = trackerFor(service)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+      const iso = (at: number) => new Date(at).toISOString()
+      const call = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
+        payload: { type: 'function_call', name: 'request_user_input', call_id: id } })
+      const answer = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
+        payload: { type: 'function_call_output', call_id: id } })
+      const rows: object[] = [
+        { type: 'session_meta', payload: { cwd: '/work' } },
+        { type: 'event_msg', timestamp: iso(1200), payload: { type: 'user_message', message: 'Continue' } }
+      ]
+      const meta = () => extractCodexMetaFromText(rows.map(r => JSON.stringify(r)).join('\n'), 's', 3500, 10)!
+      try {
+        tracker.sync([], new Set(), service.state.preferences)
+        clock.mockReturnValue(2000)
+        tracker.sync([{ ptyId: 'terminal', sessionId: 's', startedAt: 1000, agent: 'codex', inputRequestedAt: 1500,
+          meta: meta() }], new Set(), service.state.preferences)
+        await settle()
+        const id = posts()[0].id
+        const saved = () => JSON.parse(readFileSync(file, 'utf8')).delivered[0]
+        expect(saved()).toEqual({ id, sessionId: 's', kind: 'needs-input', at: 1500, questionId: null })
+        tracker.dispose()
+        service.dispose()
+
+        if (mode === 'answer' || mode === 'older stays open') rows.push(call(1400, 'earlier'))
+        if (mode === 'same time different ID') rows.push(call(3000, 'earlier'))
+        if (mode === 'answer') rows.push(answer(1600, 'earlier'))
+        if (mode === 'turn') rows.push({ type: 'event_msg', timestamp: iso(1600), payload: { type: 'task_started' } })
+        rows.push(call(mode === 'answer' || mode === 'turn' ? 1800 : 3000, 'current'))
+        const restored = desktop()
+        restored.service.reconcile(new Map([['s', meta()]]), new Set(), true)
+        await settle()
+        if (mode === 'answer' || mode === 'turn') {
+          expect(restored.requests).toEqual([{ op: 'remove', ids: [id] }])
+          expect(restored.service.claim(id)).toBeNull()
+          return
+        }
+        expect(restored.requests).toEqual([])
+        expect(saved()).toEqual({ id, sessionId: 's', kind: 'needs-input', at: 3000, questionId: 'id:current' })
+        if (mode === 'same') {
+          expect(restored.service.claim(id)?.sessionId).toBe('s')
+          await settle()
+          return
+        }
+        // A second restart must retain the newly identified call, including its original time.
+        // The earlier unanswered call is older than the banner; the reused ID also needs its time.
+        restored.service.dispose()
+        rows.push(answer(3200, 'current'))
+        if (mode === 'reused ID') rows.push(call(3300, 'current'))
+        const again = desktop()
+        again.service.reconcile(new Map([['s', meta()]]), new Set(), true)
+        await settle()
+        expect(again.requests).toEqual([{ op: 'remove', ids: [id] }])
+        expect(again.service.claim(id)).toBeNull()
+      } finally {
+        tracker.dispose()
+        clock.mockRestore()
+      }
+    })
+
+  it('withdraws the known Claude question after a background handoff clears the call', async () => {
+    const { service, posts } = desktop()
+    await service.update({ needsInput: true, detail: 'preview' })
+    const tracker = trackerFor(service)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      tracker.sync([], new Set(), service.state.preferences)
+      const rows: object[] = [{ type: 'assistant', timestamp: new Date(1100).toISOString(), message: {
+        stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'AskUserQuestion', id: 'prompt' }]
+      } }]
+      const meta = () => ({ ...extractTurnState(rows.map(r => JSON.stringify(r)).join('\n')),
+        agent: 'claude', sessionId: 's', title: 'A session' } as ConversationMeta)
+      clock.mockReturnValue(2000)
+      tracker.sync([{ ptyId: 'pty', sessionId: 's', startedAt: 1000, agent: 'claude', inputRequestedAt: null,
+        meta: meta() }], new Set(), service.state.preferences)
+      await settle()
+      const id = posts()[0].id
+      tracker.dispose()
+      service.dispose()
+      rows.push({ type: 'system', subtype: 'informational', timestamp: new Date(3000).toISOString(),
+        content: 'Backgrounding after the current tool finishes' })
+      expect(meta().lastActivityAt).toBe(1100)
+      const restored = desktop()
+      restored.service.reconcile(new Map([['s', meta()]]), new Set(), true)
+      await settle()
+      expect(restored.requests).toEqual([{ op: 'remove', ids: [id] }])
+      expect(restored.service.claim(id)).toBeNull()
+    } finally {
+      tracker.dispose()
+      clock.mockRestore()
+    }
+  })
+
+  it('retires a legacy question without evidence on the first settled index', async () => {
+    const { service, posts } = desktop()
+    await service.update({ needsInput: true })
+    service.post('s', 'needs-input', 'A session', '')
+    await settle()
+    const id = posts()[0].id
+    service.dispose()
+    const old = JSON.parse(readFileSync(file, 'utf8'))
+    delete old.delivered[0].questionId
+    writeFileSync(file, JSON.stringify(old))
+    const restored = desktop()
+    const index = new Map([['s', { sessionId: 's', notificationEvent: { kind: 'needs-input', sourceId: 'id:q', at: 1 } } as ConversationMeta]])
+    restored.service.reconcile(index, new Set(), false)
+    await settle()
+    expect(restored.requests).toEqual([])
+    restored.service.reconcile(index, new Set(), true)
+    await settle()
+    expect(restored.requests).toEqual([{ op: 'remove', ids: [id] }])
+    expect(restored.service.claim(id)).toBeNull()
   })
 })
 
@@ -193,13 +629,14 @@ it('waits for an absent cold-click target while the session index still owes a p
   expect(notificationDestination(null, false, hidden, false)).toBe('reveal')
 })
 
-it('supplies only linked terminals and preserves a parked session that did write its own conversation', () => {
-  const terminals = ['claude', 'provisional', 'parked', 'linked-parked', 'hidden', 'codex', 'assumed', 'gone'].map(sessionId => ({
+it('requires a listed and linked conversation to send, while preserving pre-confirmation read baselines', () => {
+  const terminals = ['claude', 'unlisted', 'provisional', 'parked', 'linked-parked', 'hidden', 'codex', 'assumed', 'gone'].map(sessionId => ({
     ptyId: sessionId, sessionId, startedAt: 10, agent: ['codex', 'assumed'].includes(sessionId) ? 'codex' : 'claude',
     status: sessionId === 'gone' ? 'exited' : 'busy', provisional: sessionId === 'provisional',
     parkedJob: sessionId.includes('parked') ? { shortId: 'bg', name: 'background' } : null
   } as PtySession))
-  const index = new Map([['linked-parked', { messageCount: 1 } as ConversationMeta]])
+  const index = new Map(['claude', 'linked-parked', 'codex', 'assumed'].map(id => [id, { messageCount: 1 } as ConversationMeta]))
   const result = notificationLiveSessions(terminals, index, new Set(['hidden']), id => id === 'codex', new Map([['codex', 30]]))
-  expect(result.map(p => [p.sessionId, p.startedAt])).toEqual([['claude', 10], ['linked-parked', 10], ['codex', 30]])
+  expect(result.filter(p => !p.awaitingIdentity).map(p => [p.sessionId, p.startedAt])).toEqual([['claude', 10], ['linked-parked', 10], ['codex', 30]])
+  expect(result.filter(p => p.awaitingIdentity).map(p => p.sessionId)).toEqual(['unlisted', 'provisional', 'parked', 'assumed'])
 })

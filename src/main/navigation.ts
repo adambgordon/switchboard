@@ -154,8 +154,8 @@ export class NavigationCoordinator {
     }
   }
 
-  reveal(requester: number, sessionId: string, mode: TabOpenMode): void {
-    this.start(requester, sessionId, mode, null, 'visit')
+  reveal(requester: number, sessionId: string, mode: TabOpenMode, kind: 'visit' | 'notification' = 'visit'): void {
+    this.start(requester, sessionId, mode, null, kind)
   }
 
   private start(
@@ -208,7 +208,7 @@ export class NavigationCoordinator {
       return
     }
     this.windows.set(windowId, visit)
-    if (pending.command.kind === 'visit') this.record(visit)
+    if (pending.command.kind !== 'replay') this.record(visit)
     // A fallback to Formatted does not rewrite the historical Terminal visit or truncate Forward.
     pending.focusing = true
     if (this.activeWindow === windowId) this.pending = null

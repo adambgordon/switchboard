@@ -83,6 +83,7 @@ import {
 } from './lib/paneModel'
 import {
   chooserTabId,
+  initializeChooserWindow,
   isChooserTab,
   newConversationTarget,
   strayChoosers,
@@ -126,6 +127,7 @@ import { useWindowFocus } from './lib/useWindowFocus'
 import { useTranscript } from './lib/useTranscript'
 import { transcriptRevision, type CachedTranscript } from './lib/transcriptCache'
 import { useAppNavigation } from './lib/useAppNavigation'
+import { activateNavigation } from './lib/navigationActivation'
 import type { ConversationView, NavigationCommand } from '@shared/navigation'
 import { useTheme } from './lib/useTheme'
 import { useDotColor } from './lib/useDotColor'
@@ -294,6 +296,7 @@ export default function App() {
   const {
     availability: historyAvailability,
     beginVisit,
+    isInitialVisit,
     go: goHistory,
     rekey: rekeyPendingNavigation,
     report: reportNavigation
@@ -946,16 +949,6 @@ export default function App() {
     view1.view === 'transcript',
     transcriptCacheRef.current
   )
-  const focusedView = paneLayout.focusIndex === 1 ? view1 : view0
-  useLayoutEffect(() => {
-    const id = focusedView.id
-    // A chooser is a tab too, so it counts as viewed, though it is no conversation to report.
-    const tabId = focusedView.chooser ?? id
-    if (tabId) recentRef.current = touchRecent(recentRef.current, tabId)
-    const view = id && findPriorTerminalIdsRef.current.has(id) ? 'terminal' : focusedView.view
-    reportNavigation(id ? { sessionId: id, view } : null, focusedView.terminalAt === 'here')
-  })
-
   // Both panes' active conversations are genuinely on screen, so both count as being looked at — for
   // the liveness dot's "seen" rule and for marking read. A set keyed by id, since one conversation can
   // be the active tab of both panes at once.
@@ -968,6 +961,21 @@ export default function App() {
   useLayoutEffect(() => {
     window.api.reportVisibleConversations([...visibleIds])
   }, [visibleIds])
+  // Send the visible panes first. A successful navigation acknowledgment can focus the window in
+  // main immediately, which clears banners for whichever panes this renderer just committed.
+  const focusedView = paneLayout.focusIndex === 1 ? view1 : view0
+  useLayoutEffect(() => {
+    const id = focusedView.id
+    // A chooser is a tab too, so it counts as viewed, though it is no conversation to report.
+    const tabId = focusedView.chooser ?? id
+    if (tabId) recentRef.current = touchRecent(recentRef.current, tabId)
+    const view = id && findPriorTerminalIdsRef.current.has(id) ? 'terminal' : focusedView.view
+    const read = reportNavigation(id ? { sessionId: id, view } : null, focusedView.terminalAt === 'here')
+    if (read !== undefined) {
+      setTabSelection(selectOnly())
+      markReadIfLinked(read)
+    }
+  })
 
   // THE composition of liveness for one session, hoisted so every surface reading it reads the same
   // value: the rail's rows, the bell, both tab strips, and the read/unread toggle. A second derivation
@@ -1120,6 +1128,7 @@ export default function App() {
   // closes — a second window, or a relaunch before it is dismissed, must not show it again.
   const [whatsNew, setWhatsNew] = useState<readonly WhatsNewRelease[] | null>(null)
   const whatsNewOpen = whatsNew !== null
+  const allowLaunchTour = useRef(true)
   useEffect(() => {
     if (detached) return
     let unseen: WhatsNewRelease[]
@@ -1130,6 +1139,7 @@ export default function App() {
     }
     if (unseen.length === 0) return
     const timer = window.setTimeout(() => {
+      if (!allowLaunchTour.current) return
       try {
         const done = unseen.reduce(withOnceTask, parseOnceTasks(localStorage.getItem(ONCE_TASKS_KEY)))
         localStorage.setItem(ONCE_TASKS_KEY, JSON.stringify(done))
@@ -1159,6 +1169,9 @@ export default function App() {
     },
     [ptys.bySession, metaById]
   )
+  const markReadIfLinked = useCallback((id: string) => {
+    if (!isUnlinkedId(id)) markRead(id)
+  }, [isUnlinkedId, markRead])
 
   // A tab's when-and-where line, from the same folder and label the rail row uses. A conversation the
   // rail does not hold (delegated) falls back to its terminal's project, else its own directory.
@@ -1368,12 +1381,20 @@ export default function App() {
     setSessionView(id, view)
   }, [beginVisit, closeFind, setSessionView])
 
-  navigationApplyRef.current = (command) => {
-    if (command.kind === 'replay') closeFind()
-    panes.openTab(command.sessionId, effectiveTabOpenMode(tabsEnabledRef.current, command.mode))
-    if (command.view !== null) setSessionView(command.sessionId, command.view)
-    requestFocus(command.sessionId)
-  }
+  navigationApplyRef.current = (command) => activateNavigation(command, {
+    dismissDialogs: () => {
+      const editor = document.activeElement
+      if (editor instanceof HTMLElement && editor.closest('[aria-modal="true"]')) editor.blur()
+      allowLaunchTour.current = false
+      setSettingsPage(null)
+      setInfoModal(null)
+      setWhatsNew(null)
+    },
+    closeFind,
+    openTab: (id, mode) => panes.openTab(id, effectiveTabOpenMode(tabsEnabledRef.current, mode)),
+    setView: setSessionView,
+    focus: requestFocus
+  })
 
   /**
    * Open a conversation from a local user action. Main-directed reveals and history playback use
@@ -1435,6 +1456,11 @@ export default function App() {
   const resumeRef = useRef(resume)
   resumeRef.current = resume
 
+  const startAgent = useCallback((cwd: string, agent: AgentKind) => {
+    setLastAgent(agent) // starting an agent makes it the sticky chooser default too
+    return window.api.startNew(cwd, agent)
+  }, [])
+
   /**
    * Start a conversation, from a chooser tab when `chooser` names one. The spawn takes a moment, and what
    * the user did meanwhile decides where it lands:
@@ -1447,8 +1473,7 @@ export default function App() {
    */
   const startNew = useCallback(async (cwd: string, agent: AgentKind, chooser?: string) => {
     const current = beginVisit()
-    setLastAgent(agent) // starting an agent makes it the sticky chooser default too
-    const st = await window.api.startNew(cwd, agent)
+    const st = await startAgent(cwd, agent)
     const l = paneLayoutRef.current
     if (chooser && locateTab(l, chooser)) {
       const shown = activeTabId(l) === chooser
@@ -1471,7 +1496,7 @@ export default function App() {
     land(st.sessionId, 'persistent')
     chooseSessionView(st.sessionId, 'terminal')
     requestFocus(st.sessionId)
-  }, [land, requestFocus, chooseSessionView, beginVisit, panes.rekeyTabs, panes.closeTabs])
+  }, [land, requestFocus, chooseSessionView, beginVisit, panes.rekeyTabs, panes.closeTabs, startAgent])
 
   const pickOther = useCallback(
     async (agent: AgentKind, chooser?: string) => {
@@ -1490,9 +1515,8 @@ export default function App() {
 
   // A new chooser tab at the end of the focused pane. Persistent, so a preview open does not replace
   // it — and with tabs off it sits beside the one preview tab, which Esc returns to.
-  const openChooserTab = useCallback(
+  const showChooser = useCallback(
     (preselect: string | null) => {
-      beginVisit()
       const id = chooserTabId(nextChooserRef.current++)
       // Read NOW, not inside the updater: React runs the updater during the next render, by which time
       // the selected tab is this chooser.
@@ -1503,8 +1527,12 @@ export default function App() {
       setTabSelection(NO_SELECTION)
       panes.openTab(id, 'persistent')
     },
-    [beginVisit, panes.openTab]
+    [panes.openTab]
   )
+  const openChooserTab = useCallback((preselect: string | null) => {
+    beginVisit()
+    showChooser(preselect)
+  }, [beginVisit, showChooser])
 
   // Esc on a chooser: close it and go back to the tab it was opened from, not to whichever neighbor
   // slid into its slot. Revealed where it stands — a 'preview' open of a tab that exists moves nothing.
@@ -1565,20 +1593,32 @@ export default function App() {
   // ⇧-click on a pencil or a folder's logo: its new conversation, in a window of its own. A null folder
   // is the head pencil's, which means where the user is — as ⇧⌘N does.
   const newInWindow = useCallback(
-    (root: string | null, agent?: AgentKind) => window.api.openNewWindow(root ?? focusedPreselect(), agent),
-    [focusedPreselect]
+    (root: string | null, agent?: AgentKind) => {
+      beginVisit()
+      window.api.openNewWindow(root ?? focusedPreselect(), agent)
+    },
+    [beginVisit, focusedPreselect]
   )
 
   // A window opened by ⇧⌘N or a ⇧-clicked pencil starts on a chooser; one opened from a folder's logo
   // starts that conversation, falling back to the chooser if it cannot.
   const openedChooserRef = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const init = windowInit.newConversation
     if (!init || openedChooserRef.current) return
     openedChooserRef.current = true
-    if (init.agent && init.preselect !== null) startInFolder(init.preselect, init.agent)
-    else openChooserTab(init.preselect)
-  }, [openChooserTab, startInFolder])
+    void initializeChooserWindow(init, {
+      current: isInitialVisit,
+      openChooser: showChooser,
+      startAgent,
+      showTerminal: (id) => {
+        if (hiddenSessionIdsRef.current.has(id) || openElsewhereRef.current.has(id)) return
+        panes.openTab(id, effectiveTabOpenMode(tabsEnabledRef.current, 'persistent'))
+        setSessionView(id, 'terminal')
+        requestFocus(id)
+      }
+    })
+  }, [isInitialVisit, showChooser, startAgent, panes.openTab, setSessionView, requestFocus])
 
   // With tabs off a chooser only ever fills the pane, so one that is no longer on screen is dropped —
   // see strayChoosers. A layout effect, so the dropped tab never paints.
@@ -1616,9 +1656,9 @@ export default function App() {
   useEffect(
     () =>
       window.api.onMenuNewWindow(() => {
-        if (!overlayOpenRef.current && tabsEnabledRef.current) window.api.openNewWindow(focusedPreselect())
+        if (!overlayOpenRef.current && tabsEnabledRef.current) newInWindow(null)
       }),
-    [focusedPreselect]
+    [newInWindow]
   )
   useEffect(() => {
     window.api.setTabsMenuEnabled(tabsEnabled)
@@ -2255,12 +2295,6 @@ export default function App() {
   )
   const attentionRef = useRef(attention)
   attentionRef.current = attention
-  const markAttentionRead = useCallback(
-    (id: string) => {
-      if (!isUnlinkedId(id)) markRead(id)
-    },
-    [isUnlinkedId, markRead]
-  )
   const markAllAttentionRead = useCallback(() => {
     markRead(attentionRef.current.map((item) => item.sessionId).filter((id) => !isUnlinkedId(id)))
   }, [isUnlinkedId, markRead])
@@ -2673,7 +2707,7 @@ export default function App() {
         onToggleSplit={tabsEnabled ? toggleSplit : undefined}
         attention={attention}
         onOpenAttention={openRemembered}
-        onMarkRead={markAttentionRead}
+        onMarkRead={markReadIfLinked}
         onMarkAllRead={markAllAttentionRead}
       />
       <div

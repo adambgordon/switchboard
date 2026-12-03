@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,8 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { exchangeNotification, notificationClickId, sendNotificationCommand, senderSocketPath, type SenderRequest } from '../src/main/notificationSender'
+import { DesktopNotifications } from '../src/main/desktopNotifications'
+import { cleanTitle } from '../src/main/sessions/parser'
 
 const exec = promisify(execFile)
 const id = 'aad3053b-b60f-4fd1-8144-7e9b030bb37b'
@@ -70,6 +73,99 @@ describe.skipIf(process.platform !== 'darwin')('private native sender transport'
     expect(result).toBe('authorized')
     expect(JSON.parse(received)).toEqual(request)
     expect(await readdir(directory)).not.toContain(file.split('/').at(-1))
+  })
+
+  it.each(['generic', 'opt out', 'read'])('cancels a post awaiting the authenticated peer on %s', async change => {
+    const file = join(artifacts, change + '.json')
+    const commands: string[] = []
+    const received: Buffer[] = []
+    let ready!: () => void
+    const connected = new Promise<void>(resolve => { ready = resolve })
+    let authenticate!: () => void
+    let closed!: Promise<void>
+    const service = new DesktopNotifications(file, async (request, handoff) => {
+      if (request.op !== 'post') { commands.push(request.op); return 'authorized' }
+      return exchangeNotification(directory, request, async token => {
+        const client = connect(senderSocketPath(directory, token))
+        client.on('data', chunk => received.push(chunk))
+        client.on('error', () => { /* the withdrawing parent can close before our write */ })
+        closed = new Promise<void>(resolve => client.once('close', resolve))
+        await once(client, 'connect')
+        authenticate = () => { client.write(token + '\n') }
+        ready()
+      }, 2000, handoff)
+    }, () => {}, () => {})
+    await service.update({ turnFinished: true, detail: 'preview' })
+    service.post('one', 'turn-finished', 'private title', 'sensitive preview')
+    await connected
+    const changed = change === 'read' ? service.clear(['one'])
+      : service.update(change === 'generic' ? { detail: 'generic' } : { turnFinished: false })
+    authenticate()
+    await changed
+    await closed
+    expect(Buffer.concat(received).length).toBe(0)
+    expect(commands).toEqual(['authorize'])
+    expect(service.state.error).toBeNull()
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ delivered: [], remove: [] })
+    service.dispose()
+  })
+
+  it('withdraws a post that the real socket already handed over when privacy changes before its reply', async () => {
+    const requests: SenderRequest[] = []
+    let ready!: () => void
+    const written = new Promise<void>(resolve => { ready = resolve })
+    let reply!: () => void
+    const service = new DesktopNotifications(join(artifacts, 'handed-off.json'), async (request, handoff) => {
+      if (request.op !== 'post') { requests.push(request); return 'authorized' }
+      return exchangeNotification(directory, request, async token => {
+        const client = connect(senderSocketPath(directory, token))
+        await once(client, 'connect')
+        client.write(token + '\n')
+        const [frame] = await once(client, 'data')
+        requests.push(JSON.parse(frame.toString()))
+        reply = () => client.end('{"permission":"authorized"}\n')
+        ready()
+      }, 2000, handoff)
+    }, () => {}, () => {})
+    await service.update({ needsInput: true, detail: 'preview' })
+    service.post('two', 'needs-input', 'title', 'preview')
+    await written
+    const changed = service.update({ detail: 'generic' })
+    reply()
+    await changed
+    expect(requests).toEqual([{ op: 'authorize' }, { op: 'post', id: expect.any(String), title: 'title', body: 'preview' },
+      { op: 'remove', ids: [(requests[1] as { id: string }).id] }])
+    service.dispose()
+  })
+
+  it('rechecks ownership at the authenticated write when the ID was current at launch', async () => {
+    let current = true
+    let closed!: Promise<void>
+    const received: Buffer[] = []
+    const request: SenderRequest = { op: 'post', id, title: 'private title', body: 'preview' }
+    const result = exchangeNotification(directory, request, async token => {
+      const client = connect(senderSocketPath(directory, token))
+      client.on('data', chunk => received.push(chunk))
+      closed = new Promise<void>(resolve => client.once('close', resolve))
+      await once(client, 'connect')
+      current = false
+      client.end(token + '\n')
+    }, 1000, { signal: new AbortController().signal, take: () => current })
+    await expect(result).rejects.toThrow('withdrawn')
+    await closed
+    expect(Buffer.concat(received).length).toBe(0)
+  })
+
+  it('sends titles at the emoji cutoff and repairs only unmatched units in cached text at the Foundation boundary', async () => {
+    const request: SenderRequest = { op: 'post', id, title: cleanTitle('a'.repeat(79) + '😀') + ' cached\ud800',
+      body: '😀 ' + cleanTitle('a'.repeat(78) + '😀z') + ' cached\ud83d / \ude00' }
+    let received = ''
+    const permission = await exchangeNotification(directory, request, async token => {
+      received = (await exec(binary, ['accept', token, process.execPath])).stdout
+    }, 3000)
+    expect(permission).toBe('authorized')
+    await expect.poll(() => received).not.toBe('')
+    expect(JSON.parse(received)).toEqual({ op: 'post', id, title: 'a'.repeat(79) + ' cached�', body: '😀 ' + 'a'.repeat(78) + '😀 cached� / �' })
   })
 
   it('reports native denial separately from failure and cleans up a timed-out launch', async () => {

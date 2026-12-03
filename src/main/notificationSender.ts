@@ -12,6 +12,11 @@ export type SenderRequest =
   | { op: 'post'; id: string; title: string; body: string }
   | { op: 'remove'; ids: string[] }
 
+export interface PostHandoff {
+  signal: AbortSignal
+  take: () => boolean
+}
+
 const exec = promisify(execFile)
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const reveal = new RegExp('^reveal/(' + uuid + ')$', 'i')
@@ -64,17 +69,27 @@ function permissionFromReply(line: string): NotificationPermission {
 
 /** One request/response on a short-lived socket. A URL alone carries no operation or preview. */
 export async function exchangeNotification(
-  directory: string, request: SenderRequest, open: (token: string) => Promise<void>, timeout: number
+  directory: string, request: SenderRequest, open: (token: string) => Promise<void>, timeout: number, handoff?: PostHandoff
 ): Promise<NotificationPermission> {
+  handoff?.signal.throwIfAborted()
   const token = randomUUID()
   const path = senderSocketPath(directory, token)
-  const frame = JSON.stringify(request) + '\n'
+  // A cached title or transcript can contain a lone UTF-16 unit. Foundation rejects it even
+  // when escaped in JSON. A Unicode-mode surrogate match leaves complete pairs intact.
+  const frame = JSON.stringify(request.op === 'post' ? { ...request,
+    title: request.title.replace(/\p{Surrogate}/gu, '�'), body: request.body.replace(/\p{Surrogate}/gu, '�')
+  } : request) + '\n'
   if (Buffer.byteLength(frame) > 32_768) throw new Error('The notification is too large.')
   const sockets = new Set<Socket>()
   const server = createServer()
   let timer: ReturnType<typeof setTimeout> | undefined
+  let abort: (() => void) | undefined
   try {
     return await new Promise<NotificationPermission>((resolve, reject) => {
+      if (handoff) {
+        abort = () => reject(handoff.signal.reason)
+        handoff.signal.addEventListener('abort', abort, { once: true })
+      }
       timer = setTimeout(() => reject(new Error('The notification sender took too long to respond.')), timeout)
       server.once('error', reject)
       let peer: Socket | undefined
@@ -94,6 +109,10 @@ export async function exchangeNotification(
           if (!input.endsWith('\n')) return
           if (!peer) {
             if (input !== token + '\n') { socket.destroy(); return }
+            if (handoff && !handoff.take()) {
+              reject(handoff.signal.reason ?? new Error('The notification was withdrawn.'))
+              return
+            }
             peer = socket
             input = ''
             socket.write(frame)
@@ -102,9 +121,10 @@ export async function exchangeNotification(
           } else socket.destroy()
         })
       })
-      server.listen(path, () => { open(token).catch(reject) })
+      server.listen(path, () => { if (!handoff?.signal.aborted) open(token).catch(reject) })
     })
   } finally {
+    if (abort) handoff?.signal.removeEventListener('abort', abort)
     clearTimeout(timer)
     for (const socket of sockets) socket.destroy()
     // Closing a filesystem-bound Node server unlinks the socket it created.
@@ -112,7 +132,7 @@ export async function exchangeNotification(
   }
 }
 
-export async function sendNotificationCommand(parentBundle: string, request: SenderRequest): Promise<NotificationPermission> {
+export async function sendNotificationCommand(parentBundle: string, request: SenderRequest, handoff?: PostHandoff): Promise<NotificationPermission> {
   const info = readBuildInfo(parentBundle)
   if (process.platform !== 'darwin' || !info ||
       !samePath(parentBundle, join(resolveInstallDir(info.productName), info.productName + '.app')) ||
@@ -124,5 +144,5 @@ export async function sendNotificationCommand(parentBundle: string, request: Sen
   return exchangeNotification(await privateDirectory, request, async token => {
     await exec('/usr/bin/open', ['-g', '-a', sender, info.appId.toLowerCase() + '.notification-sender://request/' + token],
       { timeout: 10_000, maxBuffer: 16_384 })
-  }, request.op === 'authorize' ? 90_000 : 12_000)
+  }, request.op === 'authorize' ? 90_000 : 12_000, handoff)
 }

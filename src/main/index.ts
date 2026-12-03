@@ -7,6 +7,7 @@ import {
   openExternalUrl,
   prepareWindowClose,
   releaseWindow,
+  presentWindow,
   setWindowOpener,
   initializeTabWorkspace,
   registerTabWindow,
@@ -133,7 +134,7 @@ function createWindow(init?: WindowInit): BrowserWindow {
     else if (saved?.maximized) win.maximize()
   }
 
-  win.on('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => presentWindow(win))
   // The renderer's focus flag comes from here and nowhere else — see windowFocus.ts for why it
   // cannot observe its own focus. Wired per window, and before it is shown, so the show()-triggered
   // focus is forwarded rather than missed.

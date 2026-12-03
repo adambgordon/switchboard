@@ -147,6 +147,10 @@ export interface ConversationMeta {
   turnState?: TurnState
   /** The current native-notification candidate, independent of liveness or read state. */
   notificationEvent?: ConversationNotificationEvent
+  /** The last indexed answer to a Codex input call. A terminal prompt can arrive before that answer is indexed. */
+  lastInputAnswer?: { sourceId: string; requestedAt: number; answeredAt: number }
+  /** ms epoch of the most recent timestamped Codex task start, including before it writes a message. */
+  turnStartedAt?: number
   /** ms epoch when the last turn ended (assistant end_turn / turn_duration), or null. */
   turnEndedAt?: number | null
   /**
@@ -807,7 +811,7 @@ export interface SwitchboardApi {
   getPathForFile(file: File): string
 
   // --- macOS notifications ---
-  getNotificationSettings(): Promise<NotificationSettingsState>
+  getNotificationSettings(waitForAccess?: boolean): Promise<NotificationSettingsState>
   updateNotificationPreferences(patch: Partial<NotificationPreferences>): Promise<NotificationSettingsState>
   sendTestNotification(): Promise<NotificationSettingsState>
   onNotificationSettingsChanged(cb: (state: NotificationSettingsState) => void): () => void

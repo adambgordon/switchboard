@@ -6,6 +6,7 @@ import {
   type NavigationVisit
 } from '@shared/navigation'
 import { startSnapshotSync } from './snapshotSync'
+import { finishNavigation } from './navigationActivation'
 
 interface ReportedVisit {
   visit: NavigationVisit | null
@@ -76,6 +77,8 @@ export function useAppNavigation(
     return () => generation.current === started
   }, [])
 
+  const isInitialVisit = useCallback(() => generation.current === 0, [])
+
   const go = useCallback((direction: -1 | 1) => {
     generation.current += 1
     chosenView.current = null
@@ -92,13 +95,11 @@ export function useAppNavigation(
   const report = useCallback((visit: NavigationVisit | null, terminalAvailable: boolean) => {
     const command = pending.current
     if (command) {
-      if (visit?.sessionId !== command.sessionId) return
-      if (command.view !== null && visit.view !== command.view &&
-        !(command.view === 'terminal' && !terminalAvailable)) return
-      pending.current = null
-      reported.current = { visit, intent: intent.current }
-      window.api.completeNavigation(command.requestId, visit)
-      return
+      return finishNavigation(command, visit, terminalAvailable, () => {
+        pending.current = null
+        reported.current = { visit, intent: intent.current }
+        window.api.completeNavigation(command.requestId, visit)
+      })
     }
     const previous = reported.current
     if (previous && sameVisit(previous.visit, visit) && previous.intent === intent.current) return
@@ -110,5 +111,5 @@ export function useAppNavigation(
     window.api.reportNavigation(visit, record, intent.current)
   }, [])
 
-  return { availability, beginVisit, go, rekey, report }
+  return { availability, beginVisit, isInitialVisit, go, rekey, report }
 }

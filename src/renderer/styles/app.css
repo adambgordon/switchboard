@@ -893,10 +893,6 @@ body.sb-resizing .sb-pane {
   outline: 2px solid var(--ink);
   outline-offset: 1px;
 }
-.sb-notification-choices .sb-seg-btn:has(input:disabled) {
-  pointer-events: none;
-  opacity: 0.6;
-}
 .sb-notification-status:empty {
   display: none;
 }

@@ -7,11 +7,16 @@ import {
   type NotificationSettingsState
 } from '../shared/notifications'
 import type { ConversationMeta, ConversationNotificationEvent } from '../shared/types'
-import type { SenderRequest } from './notificationSender'
+import type { PostHandoff, SenderRequest } from './notificationSender'
+import { codexTurnBoundary, sameQuestion, type QuestionEvidence } from './notificationQuestion'
 
 type Kind = ConversationNotificationEvent['kind']
-type Delivery = { id: string; sessionId: string; kind: Kind; at: number } | { id: string; sessionId: null; kind: 'test'; at: number }
-type Send = (request: SenderRequest) => Promise<NotificationPermission>
+type Delivery =
+  | { id: string; sessionId: string; kind: 'needs-input'; at: number; questionId?: string | null }
+  | { id: string; sessionId: string; kind: 'turn-finished'; at: number }
+  | { id: string; sessionId: null; kind: 'test'; at: number }
+type Send = (request: SenderRequest, handoff?: PostHandoff) => Promise<NotificationPermission>
+type PendingPost = { request: Extract<SenderRequest, { op: 'post' }>; controller: AbortController }
 const LIMIT = 256
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
 
@@ -39,11 +44,13 @@ export class DesktopNotifications {
   private prefs = DEFAULT_NOTIFICATION_PREFERENCES
   private permission: NotificationPermission
   private error: string | null = null
-  private storageFailed = false
+  private withdrawalFailed = false
+  private storageFailure: 'preferences' | 'delivery' | null = null
   private revision = 0
   private readonly delivered = new Map<string | null, Delivery>()
+  private readonly restored = new WeakSet<Delivery>()
   private readonly removals = new Set<string>()
-  private readonly posts = new Map<string, Extract<SenderRequest, { op: 'post' }>>()
+  private readonly posts = new Map<string, PendingPost>()
   private serial: Promise<void> = Promise.resolve()
   private flushing: Promise<void> | null = null
   private checking: Promise<void> | null = null
@@ -71,18 +78,30 @@ export class DesktopNotifications {
         const { id, sessionId, kind, at } = d
         if (typeof at !== 'number' || !Number.isFinite(at)) continue
         if (kind === 'test' && sessionId === null) this.delivered.set(null, { id, sessionId, kind, at })
-        else if ((kind === 'needs-input' || kind === 'turn-finished') && typeof sessionId === 'string' && sessionId) {
-          this.delivered.set(sessionId, { id, sessionId, kind, at })
+        else if (typeof sessionId === 'string' && sessionId) {
+          if (kind === 'turn-finished') this.delivered.set(sessionId, { id, sessionId, kind, at })
+          if (kind === 'needs-input') {
+            // Older ledgers stored the post time alone. Their question cannot be identified on restore.
+            const questionId = d.questionId === null || (typeof d.questionId === 'string' && d.questionId.length > 0)
+              ? d.questionId : undefined
+            this.delivered.set(sessionId, { id, sessionId, kind, at, questionId })
+          }
         }
       }
     }
-    for (const entry of this.delivered.values()) if (!eligible(entry.kind, this.prefs)) this.forget(entry)
+    for (const entry of this.delivered.values()) {
+      this.restored.add(entry)
+      if (!eligible(entry.kind, this.prefs)) this.forget(entry)
+    }
     if (this.removals.size) void this.flush()
   }
 
   get state(): NotificationSettingsState {
     return { preferences: this.prefs, permission: this.permission,
-      error: this.storageFailed ? 'Couldn’t save notification settings and delivery state.' : this.error, revision: this.revision }
+      error: this.storageFailure === 'preferences' ? 'Couldn’t save this change. Your previous notification settings are still in use.'
+        : this.storageFailure === 'delivery' ? 'Couldn’t save notification delivery state.'
+        : this.withdrawalFailed ? 'Couldn’t reach the notification sender to clear a banner. Check access and try again.'
+          : this.error, revision: this.revision }
   }
 
   get enabled(): boolean {
@@ -95,26 +114,31 @@ export class DesktopNotifications {
     this.changed(this.state)
   }
 
-  private status(permission: NotificationPermission, error: string | null): void {
-    if (this.permission === permission && this.error === error) return
+  private status(permission: NotificationPermission, error: string | null, withdrawalFailed = this.withdrawalFailed): void {
+    if (!this.enabled) error = null
+    if (this.permission === permission && this.error === error && this.withdrawalFailed === withdrawalFailed) return
     this.permission = permission
     this.error = error
+    this.withdrawalFailed = withdrawalFailed
     this.publish()
   }
 
-  private save(preferences = this.prefs): boolean {
+  private save(reason: 'delivery' | 'preferences' | 'retry' = 'delivery', preferences = this.prefs): boolean {
     const temp = this.file + '.tmp'
     try {
       writeFileSync(temp, JSON.stringify({ version: 1, preferences, delivered: [...this.delivered.values()], remove: [...this.removals] }), { mode: 0o600 })
       renameSync(temp, this.file)
-      if (this.storageFailed) {
-        this.storageFailed = false
-        this.publish()
+      // A background write can persist the old preferences after the user's edit failed.
+      // Only a successful edit or Check access dismisses the rejection.
+      if (this.storageFailure && (this.storageFailure === 'delivery' || reason !== 'delivery')) {
+        this.storageFailure = null
+        if (reason !== 'preferences') this.publish()
       }
       return true
     } catch {
-      if (!this.storageFailed) {
-        this.storageFailed = true
+      const failure = reason === 'preferences' ? 'preferences' : this.storageFailure ?? 'delivery'
+      if (this.storageFailure !== failure) {
+        this.storageFailure = failure
         this.publish()
       }
       return false
@@ -141,9 +165,13 @@ export class DesktopNotifications {
     return run
   }
 
-  async settings(): Promise<NotificationSettingsState> {
-    await this.check('status')
-    if (this.removals.size) await this.flush()
+  async settings(waitForAccess = false): Promise<NotificationSettingsState> {
+    if (waitForAccess && this.storageFailure) this.save('retry')
+    const status = this.check('status')
+    const removal = this.removals.size ? this.flush() : undefined
+    // An open panel needs the saved choices while it can still withdraw a pending preview.
+    // The native results publish their own revisions when the sender is ready.
+    if (waitForAccess) await Promise.all([status, removal])
     return this.state
   }
 
@@ -157,11 +185,12 @@ export class DesktopNotifications {
     for (const entry of this.delivered.values()) {
       if (!eligible(entry.kind, next) || (tighten && entry.kind !== 'test')) this.forget(entry)
     }
-    if (!this.save(next)) {
+    if (!this.save('preferences', next)) {
       await this.flush()
       return this.state
     }
     this.prefs = next
+    if (!eligible('test', next)) this.error = null
     this.publish()
     const permission = !eligible('test', previous) ? this.check('authorize') : Promise.resolve()
     this.preferencesChanged()
@@ -170,8 +199,22 @@ export class DesktopNotifications {
     return this.state
   }
 
-  post(sessionId: string, kind: Kind, title: string, body: string): void {
-    this.add({ id: randomUUID(), sessionId, kind, at: Date.now() }, title, body)
+  post(sessionId: string, kind: Kind, title: string, body: string, evidence?: QuestionEvidence): void {
+    const id = randomUUID()
+    const at = evidence?.at ?? Date.now()
+    const entry: Delivery = kind === 'needs-input'
+      ? { id, sessionId, kind, at, questionId: evidence?.sourceId ?? null }
+      : { id, sessionId, kind, at: Math.max(Date.now(), at) }
+    this.add(entry, title, body)
+  }
+
+  /** A later rollout can identify the same question a terminal already announced. Keep its token. */
+  matchedQuestion(sessionId: string, event: ConversationNotificationEvent): void {
+    const entry = this.delivered.get(sessionId)
+    if (this.disposed || entry?.kind !== 'needs-input' || entry.questionId !== null || this.restored.has(entry)) return
+    entry.questionId = event.sourceId
+    entry.at = event.at
+    this.save()
   }
 
   async test(): Promise<NotificationSettingsState> {
@@ -201,14 +244,19 @@ export class DesktopNotifications {
       void this.flush()
       return
     }
-    this.posts.set(entry.id, { op: 'post', id: entry.id, title, body })
+    this.posts.set(entry.id, { request: { op: 'post', id: entry.id, title, body }, controller: new AbortController() })
     void this.flush()
   }
 
   private forget(entry: Delivery): void {
     this.delivered.delete(entry.sessionId)
-    // An unsent post can simply disappear. Anything in flight may already be in Notification Center.
-    if (!this.posts.delete(entry.id)) this.removals.add(entry.id)
+    // A post stays cancelable until the authenticated socket takes it. After that the native
+    // sender may already have displayed it and needs a withdrawal.
+    const pending = this.posts.get(entry.id)
+    if (pending) {
+      this.posts.delete(entry.id)
+      pending.controller.abort()
+    } else this.removals.add(entry.id)
   }
 
   clear(ids: Iterable<string>): void {
@@ -227,25 +275,41 @@ export class DesktopNotifications {
     }
   }
 
-  /** Persisted banners can outlive their terminal. A later turn on disk still supersedes them. */
-  reconcile(
-    index: ReadonlyMap<string, ConversationMeta>, hidden: ReadonlySet<string>,
-    settled: boolean, hasRuntimeInput: (sessionId: string) => boolean
-  ): void {
+  reconcile(index: ReadonlyMap<string, ConversationMeta>, hidden: ReadonlySet<string>, settled: boolean): void {
+    if (this.disposed) return
     const stale: string[] = []
+    let identified = false
     for (const entry of this.delivered.values()) {
       if (entry.sessionId === null) continue
       const meta = index.get(entry.sessionId)
-      if (hidden.has(entry.sessionId)) stale.push(entry.sessionId)
-      else if (!meta) {
-        // A live Codex question can arrive through the terminal before the index lists the session.
-        if (settled && !(entry.kind === 'needs-input' && hasRuntimeInput(entry.sessionId))) stale.push(entry.sessionId)
-      } else if ((meta.notificationEvent?.at ?? 0) > entry.at ||
-          ((meta.lastActivityAt ?? 0) > entry.at && (
-            meta.turnState === 'in_progress' || (entry.kind === 'needs-input' && meta.turnState === 'awaiting')
-          ))) stale.push(entry.sessionId)
+      if (hidden.has(entry.sessionId) || (settled && !meta)) {
+        stale.push(entry.sessionId)
+        continue
+      }
+      // The live tracker knows when newer transcript text describes the same terminal question.
+      // Only a banner from an earlier run needs its supersession inferred from the settled index.
+      if (!meta || !settled || !this.restored.has(entry)) continue
+      const event = meta.notificationEvent
+      if (entry.kind === 'turn-finished') {
+        if (event?.kind !== 'turn-finished' || event.at > entry.at || (meta.turnStartedAt ?? 0) > entry.at) stale.push(entry.sessionId)
+        continue
+      }
+      const question = event?.kind === 'needs-input' ? event : undefined
+      const boundary = codexTurnBoundary(meta)
+      const evidence = { at: entry.at, sourceId: entry.questionId ?? undefined }
+      if (entry.questionId !== undefined && question && sameQuestion(evidence, question, boundary, meta.lastInputAnswer)) {
+        if (entry.questionId === null) {
+          entry.questionId = question.sourceId
+          entry.at = question.at
+          identified = true
+        }
+      } else if (entry.questionId !== null ||
+        Math.max(boundary, event?.at ?? 0, meta.lastActivityAt ?? 0, meta.lastInputAnswer?.answeredAt ?? 0) > entry.at) {
+        stale.push(entry.sessionId)
+      }
     }
-    this.clear(stale)
+    if (stale.length) this.clear(stale)
+    else if (identified) this.save()
   }
 
   /** Claiming the native token before navigation makes repeated activations harmless across restarts. */
@@ -269,19 +333,26 @@ export class DesktopNotifications {
         while (!this.disposed && (this.removals.size || this.posts.size)) {
           if (this.removals.size) {
             const ids = [...this.removals].slice(0, 32)
-            const permission = await this.send!({ op: 'remove', ids })
+            let permission: NotificationPermission
+            try { permission = await this.send!({ op: 'remove', ids }) }
+            catch {
+              this.status(this.permission, this.error, true)
+              return
+            }
             for (const id of ids) this.removals.delete(id)
-            this.status(permission, this.error)
+            this.status(permission, this.error, false)
             this.save()
             continue
           }
-          const post = this.posts.values().next().value!
-          this.posts.delete(post.id)
+          const { request: post, controller } = this.posts.values().next().value!
           try {
-            const permission = await this.send!(post)
+            const permission = await this.send!(post, {
+              signal: controller.signal, take: () => this.posts.delete(post.id)
+            })
             this.status(permission, null)
             if (permission === 'authorized') continue
           } catch {
+            if (controller.signal.aborted) continue
             this.status(this.permission, 'Couldn’t send the notification. Check access and try again.')
           }
           const entry = [...this.delivered.values()].find(d => d.id === post.id)

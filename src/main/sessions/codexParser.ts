@@ -320,8 +320,10 @@ export function extractCodexMetaFromText(
 
   // turn-state — driven by file-order task lifecycle + a pending request_user_input.
   let inTurn = false
+  let turnStartedAt: number | undefined
   let turnEndedAt: number | null = null
   const openUserInputCalls = new Map<string, { line: number; event?: ConversationNotificationEvent }>()
+  let lastInputAnswer: ConversationMeta['lastInputAnswer']
   let finished: ConversationNotificationEvent | undefined
   let compactedWithoutReply = false
   // An abandoned call can lack an output. Liveness keeps its ID, while notifications can disregard
@@ -402,6 +404,7 @@ export function extractCodexMetaFromText(
       }
       if (pt === 'task_started') {
         inTurn = true
+        if (Number.isFinite(at)) turnStartedAt = at
         compactedWithoutReply = false
         clearNotifications(index)
         continue
@@ -470,7 +473,13 @@ export function extractCodexMetaFromText(
         if (!Number.isNaN(at)) lastActivityAt = at
       } else if (pt === 'function_call_output') {
         const callId = typeof payload.call_id === 'string' ? payload.call_id : ''
-        if ((openUserInputCalls.get(callId)?.line ?? -1) > boundaryLine) finished = undefined
+        const call = openUserInputCalls.get(callId)
+        if (call && call.line > boundaryLine) {
+          finished = undefined
+          if (call.event && at >= call.event.at) {
+            lastInputAnswer = { sourceId: call.event.sourceId, requestedAt: call.event.at, answeredAt: at }
+          }
+        }
         if (openUserInputCalls.delete(callId) && !Number.isNaN(at)) lastActivityAt = at
       }
       continue
@@ -521,6 +530,8 @@ export function extractCodexMetaFromText(
     firstActivityAt,
     turnState,
     notificationEvent,
+    lastInputAnswer,
+    turnStartedAt,
     turnEndedAt,
     lastActivityAt,
     threadSource: threadSource ?? undefined,

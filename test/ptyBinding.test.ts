@@ -219,6 +219,91 @@ describe('PtyManager Codex identity probing', () => {
 
   // --- who gets probed ---
 
+  it('requires the current Claude session on its own shell for each notification', async () => {
+    let owningShell: number | null = 1001
+    mgr = new PtyManager({ ownsClaude: async (pid, sessionId) => pid === owningShell && sessionId === S2 })
+    const other = mgr.resume(S1, CWD, 'claude')
+    const live = mgr.resume(S2, CWD, 'claude')
+    expect(await mgr.ownsNotificationSession(other.ptyId, S1)).toBe(false)
+    expect(await mgr.ownsNotificationSession(live.ptyId, S2)).toBe(true)
+    owningShell = null
+    expect(await mgr.ownsNotificationSession(live.ptyId, S2)).toBe(false)
+  })
+
+  it('requires fresh proof for a notification when the original Codex process may have left its shell', async () => {
+    const a = mgr.resume(S1, CWD, 'codex')
+    const b = mgr.resume(S2, CWD, 'codex')
+    const eligible = new Set([S1, S2])
+    answer = () => [{ ptyId: a.ptyId, sessionId: S1 }]
+    await mgr.probeCodexIdentity(eligible)
+    expect(mgr.confirmedCodexSession(a.ptyId)).toBe(true)
+    answer = () => []
+    expect(await mgr.ownsNotificationSession(a.ptyId, S1)).toBe(false)
+    expect(calls.at(-1)?.targets.map(target => target.ptyId)).toEqual([a.ptyId, b.ptyId])
+    expect(calls.at(-1)?.eligible).toEqual([S1, S2])
+    expect(mgr.confirmedCodexSession(a.ptyId)).toBe(true)
+    answer = () => [{ ptyId: b.ptyId, sessionId: S1 }]
+    expect(await mgr.ownsNotificationSession(a.ptyId, S1)).toBe(false)
+    answer = () => [{ ptyId: a.ptyId, sessionId: S2 }]
+    expect(await mgr.ownsNotificationSession(a.ptyId, S1)).toBe(false)
+    answer = () => [{ ptyId: a.ptyId, sessionId: S1 }]
+    expect(await mgr.ownsNotificationSession(a.ptyId, S1)).toBe(true)
+  })
+
+  it('discards affirmative notification proof if the terminal ceased to exist before it arrived', async () => {
+    const a = mgr.resume(S1, CWD, 'codex')
+    answer = () => [{ ptyId: a.ptyId, sessionId: S1 }]
+    await mgr.probeCodexIdentity(new Set([S1]))
+    gate = makeGate()
+    const pending = mgr.ownsNotificationSession(a.ptyId, S1)
+    mgr.killAll()
+    gate.release()
+    expect(await pending).toBe(false)
+  })
+
+  it.each([[true, true], [true, false], [false, true]])('checks the updated candidate set only while pending (%s) and still owned (%s)', async (pending, owned) => {
+    const pty = mgr.resume(S1, CWD, 'codex')
+    answer = () => [{ ptyId: pty.ptyId, sessionId: S1 }]
+    await mgr.probeCodexIdentity(new Set([S1]))
+    let current = true
+    const first = makeGate()
+    gate = first
+    const owns = mgr.ownsNotificationSession(pty.ptyId, S1, () => current)
+    gate = null
+    await mgr.probeCodexIdentity(new Set([S1, S2]))
+    // The first answer was affirmative. The second must consult the full, current graph.
+    answer = vi.fn().mockReturnValueOnce([{ ptyId: pty.ptyId, sessionId: S1 }])
+      .mockReturnValue(owned ? [{ ptyId: pty.ptyId, sessionId: S1 }] : [])
+    current = pending
+    const before = calls.length
+    first.release()
+    expect(await owns).toBe(pending && owned)
+    expect(calls.length - before).toBe(pending ? 1 : 0)
+    if (pending) expect(calls.at(-1)?.eligible).toEqual([S1, S2])
+  })
+
+  it('requires stable affirmative evidence within two candidate checks', async () => {
+    const pty = mgr.resume(S1, CWD, 'codex')
+    answer = () => [{ ptyId: pty.ptyId, sessionId: S1 }]
+    await mgr.probeCodexIdentity(new Set([S1]))
+    const first = makeGate()
+    gate = first
+    const owns = mgr.ownsNotificationSession(pty.ptyId, S1)
+    gate = null
+    await mgr.probeCodexIdentity(new Set([S1, S2]))
+    const second = makeGate()
+    gate = second
+    first.release()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(calls.at(-1)?.eligible).toEqual([S1, S2])
+    gate = null
+    await mgr.probeCodexIdentity(new Set([S1]))
+    const before = calls.length
+    second.release()
+    expect(await owns).toBe(false)
+    expect(calls).toHaveLength(before)
+  })
+
   it('passes the real shell pid and the eligible id set', async () => {
     const a = mgr.startNew(CWD, 'codex')
     await mgr.probeCodexIdentity(new Set([S1]))

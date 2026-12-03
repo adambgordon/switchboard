@@ -15,7 +15,7 @@ export interface NavigationCommand {
   mode: TabOpenMode
   /** null preserves the destination's remembered view on an ordinary remote reveal. */
   view: ConversationView | null
-  kind: 'visit' | 'replay'
+  kind: 'visit' | 'replay' | 'notification'
 }
 
 /** Whether Back / Forward would land anywhere. App-wide, like the history it describes. */

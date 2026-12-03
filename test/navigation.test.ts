@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NavigationCoordinator, type NavigationHost } from '../src/main/navigation'
+import { NotificationRestore } from '../src/main/notificationRestore'
+import { activateNavigation, finishNavigation } from '../src/renderer/lib/navigationActivation'
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from '../src/shared/navigation'
 
 const v = (sessionId: string, view: NavigationVisit['view'] = 'transcript'): NavigationVisit => ({ sessionId, view })
@@ -32,6 +34,150 @@ function harness(restore?: NavigationHost['restoreTerminal'], immediateFocus = t
 }
 
 describe('NavigationCoordinator', () => {
+  it('lands a cold notification after all restored windows have shown, including a later unrelated window', () => {
+    const h = harness()
+    const restore = new NotificationRestore()
+    const shown: string[] = []
+    const window = (id: number) => ({
+      show: () => { shown.push('active ' + id); h.nav.focused(id) },
+      showInactive: () => { shown.push('inactive ' + id) }
+    })
+    const revealWhenReady = () => {
+      if (!restore.blocks('A')) h.nav.reveal(2, 'A', 'persistent', 'notification')
+    }
+    restore.waitingForLayouts = true
+    restore.register(1, ['A'])
+    restore.present(1, window(1), true)
+    h.seed()
+    restore.reported(1)
+    revealWhenReady()
+    expect(h.commands).toHaveLength(0)
+    restore.register(2, ['B'])
+    restore.waitingForLayouts = false
+    revealWhenReady()
+    expect(h.commands).toHaveLength(0)
+    restore.present(2, window(2), true)
+    revealWhenReady()
+    expect(shown).toEqual(['inactive 1', 'inactive 2'])
+    expect(h.commands).toHaveLength(1)
+    expect(h.commands[0]).toMatchObject({ windowId: 1, command: { kind: 'notification', sessionId: 'A' } })
+    h.ack()
+    expect(h.focuses).toEqual([1])
+    expect(h.nav.state.entries).toEqual([v('A')])
+  })
+
+  it('waits for the potential tab owner report and releases a closed restored window', () => {
+    const restore = new NotificationRestore()
+    const shown: string[] = []
+    const win = { show: () => shown.push('active'), showInactive: () => shown.push('inactive') }
+    restore.register(1, ['A'])
+    restore.register(2, ['B'])
+    restore.present(1, win, false)
+    restore.closed(2)
+    expect(restore.blocks('A')).toBe(true)
+    expect(restore.blocks('B')).toBe(false)
+    restore.reported(1)
+    expect(restore.blocks('A')).toBe(false)
+    restore.present(3, win, true)
+    expect(shown).toEqual(['active', 'active'])
+  })
+
+  it('presents a newly opening chooser without taking focus from the clicked conversation', () => {
+    const h = harness()
+    const restore = new NotificationRestore()
+    h.seed()
+    h.nav.focused(1)
+    restore.register(2)
+    const unexpectedOpen = () => { throw new Error('No additional window is needed') }
+    expect(restore.windowForReveal('A', 1, unexpectedOpen)).toBeUndefined()
+    const shown: string[] = []
+    restore.present(2, { show: () => { shown.push('active'); h.nav.focused(2) }, showInactive: () => shown.push('inactive') }, true)
+    expect(shown).toEqual(['inactive'])
+    expect(restore.windowForReveal('A', 1, unexpectedOpen)).toBe(1)
+    h.nav.reveal(1, 'A', 'persistent', 'notification')
+    h.ack()
+    expect(h.cancels).toEqual([])
+    expect(h.focuses).toEqual([1])
+  })
+
+  it('keeps a zero-window click pending until its new destination has first painted', () => {
+    const h = harness()
+    const restore = new NotificationRestore()
+    let existing: number | undefined
+    let pending = true
+    let opens = 0
+    const resume = () => {
+      const requester = restore.windowForReveal('new', existing, () => {
+        opens++
+        existing = 3
+        restore.register(existing)
+      })
+      if (requester === undefined) return
+      pending = false
+      h.nav.reveal(requester, 'new', 'persistent', 'notification')
+    }
+    resume()
+    expect(opens).toBe(1)
+    expect(pending).toBe(true)
+    h.nav.report(3, null, true)
+    resume()
+    expect(h.commands).toHaveLength(0)
+    const shows: string[] = []
+    restore.present(3, { show: () => { shows.push('active'); h.nav.focused(3) }, showInactive: () => shows.push('inactive') }, pending)
+    resume()
+    expect(shows).toEqual(['inactive'])
+    expect(opens).toBe(1)
+    expect(h.commands).toHaveLength(1)
+    h.ack()
+    expect(h.cancels).toEqual([])
+    expect(h.focuses).toEqual([3])
+    expect(h.nav.state.entries).toEqual([v('new')])
+  })
+
+  it('clears a manual unread override only for the committed notification conversation', () => {
+    const h = harness()
+    h.seed()
+    h.nav.reveal(2, 'A', 'persistent', 'notification')
+    const command = h.commands[0].command
+    const unread = new Set(['A', 'B'])
+    const acked: string[] = []
+    const commit = (visit: NavigationVisit, cmd = command) => {
+      const read = finishNavigation(cmd, visit, true, () => acked.push(visit.sessionId))
+      if (read !== undefined) unread.delete(read)
+    }
+    commit(v('B'))
+    expect(acked).toEqual([])
+    expect([...unread]).toEqual(['A', 'B'])
+    commit(v('A'))
+    expect(acked).toEqual(['A'])
+    expect([...unread]).toEqual(['B'])
+    commit(v('B'), { ...command, kind: 'visit', sessionId: 'B' })
+    commit(v('B'), { ...command, kind: 'replay', sessionId: 'B' })
+    expect(acked).toEqual(['A', 'B', 'B'])
+    expect([...unread]).toEqual(['B'])
+  })
+
+  it('dismisses dialogs before notification navigation takes the keyboard and preserves ordinary reveal behavior', () => {
+    const events: string[] = []
+    let modal = true
+    const actions = {
+      dismissDialogs: () => { modal = false; events.push('dismiss') },
+      openTab: (id: string) => events.push('open ' + id),
+      setView: () => events.push('set view'),
+      closeFind: () => events.push('close find'),
+      focus: (id: string) => events.push((modal ? 'covered ' : 'focus ') + id)
+    }
+    const h = harness()
+    h.seed()
+    h.nav.reveal(2, 'A', 'persistent', 'notification')
+    activateNavigation(h.commands[0].command, actions)
+    expect(events).toEqual(['dismiss', 'open A', 'focus A'])
+    events.length = 0
+    h.nav.reveal(1, 'B', 'preview')
+    activateNavigation(h.commands[1].command, actions)
+    expect(events).toEqual(['open B', 'focus B'])
+  })
+
   it('skips hidden history stops in both directions without erasing the route', async () => {
     const h = harness()
     h.seed()
