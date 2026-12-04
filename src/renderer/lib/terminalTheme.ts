@@ -1,18 +1,15 @@
+import type { AgentKind } from '@shared/types'
 import type { ResolvedTheme } from './theme'
 
-// xterm color themes, one per app theme. claude draws its own ANSI-colored TUI, so a theme sets
-// the terminal's DEFAULT bg/fg, the 16-color ANSI palette claude's output maps onto (tuned warm to
-// match the paper/graphite identity — muted on light, brightened for legibility on dark), the
-// cobalt selection, and a transparent cursor. The cursor is transparent in BOTH themes: Switchboard
-// hides its own caret and defers to Claude's reverse-video block, so xterm's hardware cursor would
-// otherwise paint a redundant second caret on the same cell. The active theme is swapped live via
-// `term.options.theme` when the app theme flips (see the theme effect in TerminalView), so a running claude
-// session recolors in place.
-const LIGHT_THEME = {
+// xterm color palettes, one per app theme. Each agent draws its own ANSI-colored TUI, so a palette
+// sets the terminal's DEFAULT bg/fg, the 16-color ANSI palette the output maps onto (tuned warm to
+// match the paper/graphite identity — muted on light, brightened for legibility on dark) and the
+// cobalt selection. The cursor colors depend on the agent too, so terminalTheme adds them below.
+// The active theme is swapped live via `term.options.theme` when the app theme flips (see the theme
+// effect in TerminalView), so a running session recolors in place.
+const LIGHT_PALETTE = {
   background: '#ffffff',
   foreground: '#1a1a1a',
-  cursor: 'rgba(0,0,0,0)',
-  cursorAccent: '#ffffff',
   selectionBackground: 'rgba(31, 90, 230, 0.18)',
   black: '#262626',
   red: '#c8341a',
@@ -38,11 +35,9 @@ const LIGHT_THEME = {
 // cast); chromatic slots stay vivid. Cobalt selection at a higher alpha for contrast.
 // xterm's theme takes literal colors — it cannot read a CSS variable — so these two MUST be updated
 // by hand whenever --paper-pane moves, or the terminal seams against the pane it sits in.
-const DARK_THEME = {
+const DARK_PALETTE = {
   background: '#212121',
   foreground: '#f2f2f2',
-  cursor: 'rgba(0,0,0,0)',
-  cursorAccent: '#212121',
   selectionBackground: 'rgba(59, 108, 240, 0.3)',
   black: '#3a3a3a',
   red: '#f0786a',
@@ -62,8 +57,21 @@ const DARK_THEME = {
   brightWhite: '#f2f2f2'
 }
 
-const THEMES = { light: LIGHT_THEME, dark: DARK_THEME }
+const PALETTES = { light: LIGHT_PALETTE, dark: DARK_PALETTE }
 
-export function terminalTheme(theme: ResolvedTheme): typeof LIGHT_THEME {
-  return THEMES[theme]
+type TerminalTheme = typeof LIGHT_PALETTE & { cursor: string; cursorAccent: string }
+
+// Claude Code hides the terminal's cursor and draws its own reverse-video block, so a visible
+// terminal cursor would paint a second caret beside it, and Claude terminals keep it transparent.
+// Codex draws no caret of its own and relies on the terminal's cursor, so Codex terminals show it
+// in the theme's ink, with the background as the accent so a block style reads as reverse video.
+// Transparency does not hide a block cursor. The WebGL renderer drops the alpha channel when it
+// colors a block cursor's cell, so a transparent cursor in block style paints an opaque black block.
+export function terminalTheme(agent: AgentKind, theme: ResolvedTheme): TerminalTheme {
+  const palette = PALETTES[theme]
+  return {
+    ...palette,
+    cursor: agent === 'codex' ? palette.foreground : 'rgba(0,0,0,0)',
+    cursorAccent: palette.background
+  }
 }

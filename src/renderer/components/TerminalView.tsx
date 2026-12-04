@@ -20,7 +20,8 @@ interface Props {
   ptyId: string
   /** The conversation this terminal hosts — needed so Option+click can mark it unread. */
   sessionId: string
-  /** Which agent owns this terminal — image paste uses each TUI's native input protocol. */
+  /** Which agent owns this terminal — image paste uses each TUI's native input protocol, and the
+   *  cursor follows whether the TUI draws its own caret. */
   agent: AgentKind
   visible: boolean
   /** Bump counter of a focus request targeting THIS terminal, or null. Focusing happens only
@@ -177,21 +178,19 @@ export default function TerminalView({
       // for that path. A value such as 1.32 (a 15.18px cell) strands whitespace gaps there.
       lineHeight: 1.3,
       letterSpacing: 0,
-      // Switchboard's own terminal cursor is hidden (transparent `theme.cursor` above): we defer
-      // to Claude Code, which draws and styles its own block caret. xterm's hardware cursor would
-      // otherwise render a redundant second cursor on the same cell. 'bar' (not the default
-      // 'block') guards the glyph under the caret from being recolored should the color ever be
-      // made visible; blink off avoids a needless (invisible) blink timer. Trade-off: no visible
-      // cursor at a bare shell prompt — but this terminal exists to host a live `claude`, which
-      // owns the caret. A transparent cursor is invisible focused or not, so arrow-preview shows
-      // no stray cursor box either.
+      // The cursor's color depends on the agent (see terminalTheme): transparent under Claude Code,
+      // which draws its own caret, and ink under Codex, which relies on this one. A steady bar
+      // leaves the glyph under it legible, and a transparent cursor stays hidden as a bar, which it
+      // would not as a block (see terminalTheme). An unfocused terminal shows no cursor, so
+      // arrow-preview and the other pane of a split show no stray caret.
       cursorBlink: false,
       cursorStyle: 'bar',
+      cursorInactiveStyle: 'none',
       allowProposedApi: true,
       macOptionIsMeta: true,
       scrollback: 8000,
       linkHandler: { activate: openExternalLink },
-      theme: terminalTheme(theme)
+      theme: terminalTheme(agent, theme)
     })
     const fit = new FitAddon()
     const serialize = new SerializeAddon()
@@ -468,8 +467,8 @@ export default function TerminalView({
   // construction effect captures the initial theme; this owns every subsequent change.
   useEffect(() => {
     const term = termRef.current
-    if (term) term.options.theme = terminalTheme(theme)
-  }, [theme])
+    if (term) term.options.theme = terminalTheme(agent, theme)
+  }, [agent, theme])
 
   // Codex clears and rebuilds its scrollback on the resize-driven refresh. Snap before the zoom
   // wiggle starts so xterm enters that replay in follow-output mode and finishes at the bottom.
