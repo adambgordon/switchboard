@@ -1,7 +1,7 @@
 import { shortBannerText } from './sessions/notificationEvent'
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences } from '../shared/notifications'
 import { inputRequestedAt } from '../shared/turnActivity'
-import type { AgentKind, ConversationMeta, ConversationNotificationEvent } from '../shared/types'
+import { AGENTS, type AgentKind, type ConversationMeta, type ConversationNotificationEvent } from '../shared/types'
 import { codexTurnBoundary, sameQuestion, type QuestionEvidence } from './notificationQuestion'
 
 type Kind = ConversationNotificationEvent['kind']
@@ -298,7 +298,7 @@ export class NotificationTracker {
     const pending: NonNullable<Session['pending']> = {}
     state.pending = pending
     const detail = this.prefs.detail
-    const agent = pty.agent === 'claude' ? 'Claude Code' : 'Codex'
+    const agent = AGENTS[pty.agent].assistantLabel
     const title = kind === 'needs-input' ? agent + ' needs input' : agent + ' finished a turn'
     const name = detail === 'generic' ? '' : shortBannerText(pty.meta?.title ?? '') ?? ''
     const post = (snippet: string | null): void => {
