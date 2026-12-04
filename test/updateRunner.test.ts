@@ -406,10 +406,16 @@ describe('UpdateRunner', () => {
       expect(h.relaunches()).toBe(1)
     })
 
-    it('a second click while queued does not relaunch twice', async () => {
+    it('a second click, while queued or after the relaunch is sent, does not relaunch twice', async () => {
       const h = harness(readyC)
-      h.onCheckNow(async () => h.runner.onCheck(behind(C)))
+      let checks = 0
+      h.onCheckNow(async () => {
+        checks++
+        h.runner.onCheck(behind(C))
+      })
       await Promise.all([h.runner.relaunchWhenCurrent(), h.runner.relaunchWhenCurrent()])
+      await h.runner.relaunchWhenCurrent()
+      expect(checks).toBe(1)
       expect(h.relaunches()).toBe(1)
     })
 
