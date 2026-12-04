@@ -210,6 +210,7 @@ describe('parseFakeRun', () => {
   it('parses the forms the Updates control can show', () => {
     expect(parseFakeRun('building')).toEqual({ phase: 'building', log: '' })
     expect(parseFakeRun('ready')).toEqual({ phase: 'ready', log: '', readySha: '0000000' })
+    expect(parseFakeRun('ready:relaunching')).toEqual({ phase: 'ready', log: '', readySha: '0000000', relaunchQueued: true })
     expect(parseFakeRun('failed')).toMatchObject({ phase: 'failed', reason: 'build' })
     expect(parseFakeRun('failed:swap-denied')).toMatchObject({ phase: 'failed', reason: 'swap-denied' })
     expect(parseFakeRun('blocked:dirty')).toEqual({ phase: 'blocked', reason: 'dirty', log: '' })
