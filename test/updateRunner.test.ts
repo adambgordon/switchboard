@@ -14,7 +14,7 @@ type Gate = Awaited<ReturnType<RunnerDeps['preflight']>>
 
 function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { rejectedSha?: string; canBuild?: boolean } = {}) {
   const builds: Array<{ exit: (code: number | null, signal?: string | null) => Promise<void> }> = []
-  const paused: boolean[] = []
+  const paused: Array<'pause' | 'resume' | 'resume now'> = []
   const removed: string[] = []
   const published: UpdateRunState[] = []
   let gate: Gate = { ok: true }
@@ -35,7 +35,7 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
     readReady: () => staged,
     removeSlotsExcept: (dir) => removed.push(dir),
     readLogTail: async () => 'npm ERR! build failed\n',
-    pauseChecks: (p) => paused.push(p),
+    pauseChecks: (p, dueNow) => paused.push(p ? 'pause' : dueNow ? 'resume now' : 'resume'),
     publish: (s) => published.push(s)
   }
   const runner = new UpdateRunner(deps, initial, opts)
@@ -67,7 +67,7 @@ describe('UpdateRunner', () => {
     expect(h.builds).toHaveLength(1)
     expect(h.runner.state).toEqual({ phase: 'building', log: '' })
     expect(h.runner.building).toBe(true)
-    expect(h.paused).toEqual([true])
+    expect(h.paused).toEqual(['pause'])
   })
 
   it('does not start a second build while one is in flight', async () => {
@@ -77,19 +77,40 @@ describe('UpdateRunner', () => {
     expect(h.builds).toHaveLength(1)
   })
 
-  it('a successful stage becomes ready, resumes checks, and removes superseded slots', async () => {
+  it('a successful stage becomes ready, checks again at once, and removes superseded slots', async () => {
     const h = harness()
     await h.check(D)
     h.stage(ready(D))
     await h.builds[0].exit(0)
     expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: D })
-    expect(h.paused).toEqual([true, false])
+    expect(h.paused).toEqual(['pause', 'resume now'])
     expect(h.removed).toEqual([`next-${D}`])
     expect(h.runner.building).toBe(false)
     // The finished build's process group id may belong to something else by now.
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true)
     h.runner.kill()
     expect(kill).not.toHaveBeenCalled()
+  })
+
+  it('a failed build or rebuild resumes checks a full interval later', async () => {
+    const first = harness()
+    await first.check(D)
+    await first.builds[0].exit(20)
+    expect(first.paused).toEqual(['pause', 'resume'])
+
+    const rebuild = harness({ phase: 'ready', log: '', readySha: C })
+    await rebuild.check(D)
+    await rebuild.builds[0].exit(20)
+    expect(rebuild.paused).toEqual(['pause', 'resume'])
+  })
+
+  it('a stage whose commit is unknown resumes checks a full interval later', async () => {
+    const h = harness()
+    await h.runner.retry()
+    await flush()
+    await h.builds[0].exit(0)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '' })
+    expect(h.paused).toEqual(['pause', 'resume'])
   })
 
   it('while ready, rebuilds only a commit newer than the staged one, and stays ready during it', async () => {

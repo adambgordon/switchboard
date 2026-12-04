@@ -165,6 +165,23 @@ describe('UpdateChecks', () => {
     expect(h.pending).toHaveLength(2)
   })
 
+  it('resumes with a check on the next turn when the pause ends due now', async () => {
+    const h = harness()
+    h.checks.start(); await flush(); await h.finish(0, { status: 'behind' })
+    await vi.advanceTimersByTimeAsync(INTERVAL / 3)
+    h.checks.setPaused(true)
+    await vi.advanceTimersByTimeAsync(INTERVAL / 3)
+    h.checks.setPaused(false, true)
+    expect(h.pending).toHaveLength(1)
+    await flush()
+    expect(h.pending).toHaveLength(2)
+    await h.finish(1)
+    await vi.advanceTimersByTimeAsync(INTERVAL - 1)
+    expect(h.pending).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(h.pending).toHaveLength(3)
+  })
+
   it('does not schedule when an existing check finishes during an update', async () => {
     const h = harness()
     h.checks.start(); await flush()

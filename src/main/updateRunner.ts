@@ -18,8 +18,8 @@ export interface RunnerDeps {
   /** Deferred removal of every staged slot but `dir`, after a successful stage. */
   removeSlotsExcept(dir: string): void
   readLogTail(): Promise<string>
-  /** Checks pause only while a build is in flight. */
-  pauseChecks(paused: boolean): void
+  /** Checks pause only while a build is in flight. `dueNow` resumes them with an immediate check. */
+  pauseChecks(paused: boolean, dueNow?: boolean): void
   publish(s: UpdateRunState): void
 }
 
@@ -152,16 +152,20 @@ export class UpdateRunner {
     const { code, signal } = await exited
     this.pid = null
     this.inFlight = false
-    this.deps.pauseChecks(false)
 
     const result = classifyRunExit(code, signal)
     if (result.phase === 'ready') {
       const ready = this.deps.readReady()
       const readySha = ready?.sha ?? sha ?? undefined
+      // `main` may have moved while this built, so check at once rather than a full interval later.
+      // Only after a stage with a known commit, because a check that finds the same commit again
+      // must not start the same build again.
+      this.deps.pauseChecks(false, readySha !== undefined)
       this.set({ phase: 'ready', log: '', readySha })
       if (ready) this.deps.removeSlotsExcept(ready.dir)
       return
     }
+    this.deps.pauseChecks(false)
     if (result.suppress && sha) this.lastFailedSha = sha
     // A failed rebuild keeps the staged update, which still applies at quit, so it shows no failure.
     if (restage) return

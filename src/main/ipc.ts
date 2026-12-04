@@ -426,7 +426,7 @@ const updateRunner = new UpdateRunner(
     },
     removeSlotsExcept,
     readLogTail,
-    pauseChecks: (paused) => updateChecks.setPaused(paused),
+    pauseChecks: (paused, dueNow) => updateChecks.setPaused(paused, dueNow),
     publish: (state) => broadcast(IPC.updatesRunStateChanged, state)
   },
   fakeRunState ?? initialRunState(),
