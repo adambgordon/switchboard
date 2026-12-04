@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { NavigationCoordinator, type NavigationHost } from '../src/main/navigation'
+import { NotificationRestore } from '../src/main/notificationRestore'
+import { activateNavigation, applyNotificationLanding, finishNavigation, WindowVisits } from '../src/renderer/lib/navigationActivation'
+import { NO_PICKS, togglePick } from '../src/renderer/lib/railSelection'
+import { NO_SELECTION, toggleSelected } from '../src/renderer/lib/tabSelection'
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from '../src/shared/navigation'
 
 const v = (sessionId: string, view: NavigationVisit['view'] = 'transcript'): NavigationVisit => ({ sessionId, view })
@@ -32,6 +36,275 @@ function harness(restore?: NavigationHost['restoreTerminal'], immediateFocus = t
 }
 
 describe('NavigationCoordinator', () => {
+  it('lands a cold notification after all restored windows have shown, including a later unrelated window', () => {
+    const h = harness()
+    const restore = new NotificationRestore()
+    const shown: string[] = []
+    const window = (id: number) => ({
+      show: () => { shown.push('active ' + id); h.nav.focused(id) },
+      showInactive: () => { shown.push('inactive ' + id) }
+    })
+    const revealWhenReady = () => {
+      if (!restore.blocks('A')) h.nav.reveal(2, 'A', 'persistent', 'notification')
+    }
+    restore.waitingForLayouts = true
+    restore.register(1, ['A'])
+    restore.present(1, window(1), true)
+    h.seed()
+    restore.reported(1)
+    revealWhenReady()
+    expect(h.commands).toHaveLength(0)
+    restore.register(2, ['B'])
+    restore.waitingForLayouts = false
+    revealWhenReady()
+    expect(h.commands).toHaveLength(0)
+    restore.present(2, window(2), true)
+    revealWhenReady()
+    expect(shown).toEqual(['inactive 1', 'inactive 2'])
+    expect(h.commands).toHaveLength(1)
+    expect(h.commands[0]).toMatchObject({ windowId: 1, command: { kind: 'notification', sessionId: 'A' } })
+    h.ack()
+    expect(h.focuses).toEqual([1])
+    expect(h.nav.state.entries).toEqual([v('A')])
+  })
+
+  it('waits for the potential tab owner report and releases a closed restored window', () => {
+    const restore = new NotificationRestore()
+    const shown: string[] = []
+    const win = { show: () => shown.push('active'), showInactive: () => shown.push('inactive') }
+    restore.register(1, ['A'])
+    restore.register(2, ['B'])
+    restore.present(1, win, false)
+    restore.closed(2)
+    expect(restore.blocks('A')).toBe(true)
+    expect(restore.blocks('B')).toBe(false)
+    restore.reported(1)
+    expect(restore.blocks('A')).toBe(false)
+    restore.present(3, win, true)
+    expect(shown).toEqual(['active', 'active'])
+  })
+
+  it('presents a newly opening chooser without taking focus from the clicked conversation', () => {
+    const h = harness()
+    const restore = new NotificationRestore()
+    h.seed()
+    h.nav.focused(1)
+    restore.register(2)
+    const unexpectedOpen = () => { throw new Error('No additional window is needed') }
+    expect(restore.windowForReveal('A', 1, unexpectedOpen)).toBeUndefined()
+    const shown: string[] = []
+    restore.present(2, { show: () => { shown.push('active'); h.nav.focused(2) }, showInactive: () => shown.push('inactive') }, true)
+    expect(shown).toEqual(['inactive'])
+    expect(restore.windowForReveal('A', 1, unexpectedOpen)).toBe(1)
+    h.nav.reveal(1, 'A', 'persistent', 'notification')
+    h.ack()
+    expect(h.cancels).toEqual([])
+    expect(h.focuses).toEqual([1])
+  })
+
+  it('opens a separate chooser without turning a replay fallback into a visit or accepting an older activation', async () => {
+    const h = harness(async () => false)
+    const source = new WindowVisits()
+    const hidden = new Set<string>()
+    const report = (visit: NavigationVisit) => {
+      const record = source.report(visit, hidden)
+      if (record !== undefined) h.nav.report(1, visit, record, source.revision)
+    }
+    const acknowledge = (visit: NavigationVisit) => {
+      source.acknowledge(visit)
+      h.nav.complete(1, h.commands.at(-1)!.command.requestId, visit)
+    }
+    h.owners.set('B', 1)
+    h.owners.set('C', 1)
+    h.nav.focused(1)
+    report(v('A')); report(v('B', 'terminal')); report(v('C'))
+    h.nav.go(1, -1)
+    await flush()
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', view: 'transcript' })
+    acknowledge(v('B'))
+
+    h.nav.reveal(1, 'A', 'persistent', 'notification')
+    const older = h.commands.at(-1)!.command
+    source.begin('new-window')
+    h.nav.intent(1, source.revision, true)
+    report(v('B'))
+    expect(source.revision).toBeGreaterThan(older.targetRevision)
+    expect(h.cancels).toEqual([[1, older.requestId]])
+    h.nav.complete(1, older.requestId, v('A'))
+    expect(h.nav.state.entries).toEqual([v('A'), v('B', 'terminal'), v('C')])
+
+    h.nav.report(2, null, false)
+    h.nav.focused(2)
+    h.nav.go(2, -1)
+    await flush()
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', view: 'transcript' })
+    acknowledge(v('B'))
+    h.nav.go(1, 1)
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'C', kind: 'replay' })
+
+    // An explicit visit in this window must still record the displayed fallback.
+    source.begin(null)
+    expect(source.report(v('B'), hidden)).toBe(true)
+  })
+
+  it.each(['handoff', 'retry'])('returns from a new chooser to the last committed stop while a %s is pending', async (phase) => {
+    const transfers: Array<{ current: () => boolean; finish: () => void }> = []
+    const h = harness((_id, _session, current) => new Promise(resolve => {
+      transfers.push({ current, finish: () => resolve(true) })
+    }))
+    for (const id of ['A', 'B', 'C', 'D']) h.owners.set(id, 1)
+    const source = new WindowVisits()
+    const hidden = new Set<string>()
+    const report = (visit: NavigationVisit) => {
+      const record = source.report(visit, hidden)
+      if (record !== undefined) h.nav.report(1, visit, record, source.revision)
+    }
+    h.nav.focused(1)
+    report(v('A')); report(v('B', 'terminal')); report(v('C')); report(v('D'))
+    h.nav.go(1, -1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('C')
+    source.acknowledge(v('C')); h.ack()
+    h.nav.go(1, -1) // C is still displayed while B's terminal is transferring.
+
+    if (phase === 'retry') {
+      h.nav.go(1, -1) // A receives an activation, but has not committed.
+      const stale = h.commands.at(-1)!
+      expect(stale.command.sessionId).toBe('A')
+      h.nav.go(1, 1) // Supersede it with another attempt to reach B.
+      h.ack(stale)
+      transfers.at(-1)!.finish()
+      await flush()
+      const sent = h.commands.at(-1)!
+      expect(sent.command.sessionId).toBe('B')
+      h.nav.complete(1, sent.command.requestId, null)
+      expect(transfers).toHaveLength(3)
+    }
+
+    // The forward stop acquired its durable id during the handoff.
+    h.nav.rekey('D', 'real-D')
+    source.begin('new-window')
+    h.nav.intent(1, source.revision, true)
+    report(v('C'))
+    for (const transfer of transfers) {
+      expect(transfer.current()).toBe(false)
+      transfer.finish()
+    }
+    await flush()
+    expect(h.nav.state).toEqual({ entries: [v('A'), v('B', 'terminal'), v('C'), v('real-D')], cursor: 2, away: false })
+    h.nav.report(2, null, false); h.nav.focused(2)
+    h.nav.go(2, -1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('C')
+    h.ack()
+    h.nav.go(1, 1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('real-D')
+  })
+
+  it('keeps Welcome off the history stop when a new chooser interrupts its first Back', () => {
+    const h = harness(() => new Promise(() => {}))
+    h.nav.focused(1)
+    h.nav.report(1, v('A', 'terminal'), true)
+    h.nav.report(1, null, true)
+    h.nav.go(1, -1)
+    expect(h.nav.state.away).toBe(false)
+    h.nav.intent(1, 1, true)
+    expect(h.nav.state).toEqual({ entries: [v('A', 'terminal')], cursor: 0, away: true })
+  })
+
+  it('keeps a foreground identity correction when the pending Back target becomes hidden', () => {
+    const h = harness(() => new Promise(() => {}))
+    h.nav.focused(1)
+    h.nav.report(1, v('B', 'terminal'), true)
+    h.nav.report(1, v('C'), true)
+    h.nav.go(1, -1)
+    h.nav.retarget(1, 'C', 'linked-C')
+    h.nav.setHiddenSessions(new Set(['B']))
+    h.nav.intent(1, 1, true)
+    expect(h.nav.state).toEqual({ entries: [v('B', 'terminal'), v('linked-C')], cursor: 1, away: false })
+    expect(h.nav.availability.back).toBe(false)
+  })
+
+  it('keeps a zero-window click pending until its new destination has first painted', () => {
+    const h = harness()
+    const restore = new NotificationRestore()
+    let existing: number | undefined
+    let pending = true
+    let opens = 0
+    const resume = () => {
+      const requester = restore.windowForReveal('new', existing, () => {
+        opens++
+        existing = 3
+        restore.register(existing)
+      })
+      if (requester === undefined) return
+      pending = false
+      h.nav.reveal(requester, 'new', 'persistent', 'notification')
+    }
+    resume()
+    expect(opens).toBe(1)
+    expect(pending).toBe(true)
+    h.nav.report(3, null, true)
+    resume()
+    expect(h.commands).toHaveLength(0)
+    const shows: string[] = []
+    restore.present(3, { show: () => { shows.push('active'); h.nav.focused(3) }, showInactive: () => shows.push('inactive') }, pending)
+    resume()
+    expect(shows).toEqual(['inactive'])
+    expect(opens).toBe(1)
+    expect(h.commands).toHaveLength(1)
+    h.ack()
+    expect(h.cancels).toEqual([])
+    expect(h.focuses).toEqual([3])
+    expect(h.nav.state.entries).toEqual([v('new')])
+  })
+
+  it.each(['sidebar', 'tabs'])('clears %s picks and the unread override only when a banner visit commits', (group) => {
+    const h = harness()
+    h.seed()
+    h.nav.reveal(1, 'C', 'persistent', 'notification')
+    const command = h.commands[0].command
+    const unread = new Set(['B', 'C'])
+    let rail = group === 'sidebar' ? togglePick(NO_PICKS, 'A', 'B') : NO_PICKS
+    let tabs = group === 'tabs' ? toggleSelected(NO_SELECTION, 0, 'A', 'B') : NO_SELECTION
+    const acked: string[] = []
+    const commit = (visit: NavigationVisit, cmd = command) => {
+      const read = finishNavigation(cmd, visit, true, () => acked.push(visit.sessionId))
+      applyNotificationLanding(read, next => { tabs = next }, next => { rail = next }, id => unread.delete(id))
+    }
+    commit(v('B'))
+    expect(acked).toEqual([])
+    commit(v('B'), { ...command, kind: 'visit', sessionId: 'B' })
+    commit(v('B'), { ...command, kind: 'replay', sessionId: 'B' })
+    expect(acked).toEqual(['B', 'B'])
+    expect([...(group === 'sidebar' ? rail : tabs).ids]).toEqual(['A', 'B'])
+    expect([...unread]).toEqual(['B', 'C'])
+    commit(v('C'))
+    expect(acked).toEqual(['B', 'B', 'C'])
+    expect(rail.ids.size).toBe(0)
+    expect(tabs.ids.size).toBe(0)
+    expect([...unread]).toEqual(['B'])
+  })
+
+  it('dismisses dialogs before notification navigation takes the keyboard and preserves ordinary reveal behavior', () => {
+    const events: string[] = []
+    let modal = true
+    const actions = {
+      dismissDialogs: () => { modal = false; events.push('dismiss') },
+      openTab: (id: string) => events.push('open ' + id),
+      setView: () => events.push('set view'),
+      closeFind: () => events.push('close find'),
+      focus: (id: string) => events.push((modal ? 'covered ' : 'focus ') + id)
+    }
+    const h = harness()
+    h.seed()
+    h.nav.reveal(2, 'A', 'persistent', 'notification')
+    activateNavigation(h.commands[0].command, actions)
+    expect(events).toEqual(['dismiss', 'open A', 'focus A'])
+    events.length = 0
+    h.nav.reveal(1, 'B', 'preview')
+    activateNavigation(h.commands[1].command, actions)
+    expect(events).toEqual(['open B', 'focus B'])
+  })
+
   it('skips hidden history stops in both directions without erasing the route', async () => {
     const h = harness()
     h.seed()
@@ -268,13 +541,16 @@ describe('NavigationCoordinator', () => {
     })
     h.seed(); h.nav.focused(2); h.nav.focused(1)
     h.nav.go(1, -1)
-    h.nav.interrupt()
+    h.nav.intent(1, 1)
     h.nav.report(1, v('D'), true)
     expect(current()).toBe(false)
     finish(true); await flush()
     expect(h.commands).toEqual([])
     expect(h.focuses).toEqual([])
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['B', 'D'])
+    h.nav.report(1, v('E'), true)
+    h.nav.intent(1, 3, true)
+    expect(h.nav.state.cursor).toBe(2)
   })
 
   it('ignores a stale foreground snapshot while replay is preparing', async () => {

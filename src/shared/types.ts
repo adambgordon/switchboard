@@ -1,4 +1,5 @@
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from './navigation'
+import type { NotificationPreferences, NotificationSettingsState } from './notifications'
 
 /**
  * Shared contract between the Electron main process, the preload bridge, and the
@@ -64,6 +65,14 @@ export interface TranscriptMessage {
  * live-PTY eviction policy branch on it, and they must branch on the same set of values.
  */
 export type TurnState = 'in_progress' | 'awaiting' | 'awaiting_input'
+
+export interface ConversationNotificationEvent {
+  kind: 'needs-input' | 'turn-finished'
+  /** Stable within a conversation and kind, including across index passes. */
+  sourceId: string
+  /** Time the source event occurred, independent of later transcript or file updates. */
+  at: number
+}
 
 /**
  * What Claude reports about one of its own live sessions. Deliberately only the two values we act
@@ -136,6 +145,12 @@ export interface ConversationMeta {
    * working/asking/awaiting/quiet split.
    */
   turnState?: TurnState
+  /** The current native-notification candidate, independent of liveness or read state. */
+  notificationEvent?: ConversationNotificationEvent
+  /** The last indexed answer to a Codex input call. A terminal prompt can arrive before that answer is indexed. */
+  lastInputAnswer?: { sourceId: string; requestedAt: number; answeredAt: number }
+  /** ms epoch of the most recent timestamped Codex task start, including before it writes a message. */
+  turnStartedAt?: number
   /** ms epoch when the last turn ended (assistant end_turn / turn_duration), or null. */
   turnEndedAt?: number | null
   /**
@@ -436,6 +451,12 @@ export const IPC = {
   windowFocusChanged: 'window:focusChanged', // push (focused) — OS window focus/blur
   appRefreshStart: 'app:refreshStart', // push: ⌘R refresh begun — renderer covers the window with the white veil
   appRefreshEnd: 'app:refreshEnd', // push: ⌘R refresh restored — renderer fades the veil back out
+  notificationSettings: 'notifications:get',
+  notificationUpdate: 'notifications:update',
+  notificationTest: 'notifications:test',
+  notificationChanged: 'notifications:changed',
+  notificationVisible: 'notifications:visible',
+  notificationRead: 'notifications:read',
   updatesGetInfo: 'updates:getInfo', // build version/sha + whether this copy can self-update
   updatesCheck: 'updates:check', // compare the build commit to main via Git
   updatesCheckStateGet: 'updates:checkStateGet',
@@ -736,7 +757,7 @@ export interface SwitchboardApi {
   onTabActivate(cb: (command: NavigationCommand) => void): () => void
   reportNavigation(visit: NavigationVisit | null, record: boolean, revision: number): void
   stepNavigation(direction: -1 | 1): void
-  interruptNavigation(revision: number): void
+  interruptNavigation(revision: number, opensWindow: boolean): void
   completeNavigation(requestId: number, visit: NavigationVisit | null): void
   onNavigationCanceled(cb: (requestId: number) => void): () => void
   getNavigationState(): Promise<NavigationAvailability>
@@ -788,6 +809,14 @@ export interface SwitchboardApi {
   // under the node tsconfig) — a type reference, not a DOM import.
   /** Resolve a dropped File to its absolute filesystem path (Electron webUtils). */
   getPathForFile(file: File): string
+
+  // --- macOS notifications ---
+  getNotificationSettings(waitForAccess?: boolean): Promise<NotificationSettingsState>
+  updateNotificationPreferences(patch: Partial<NotificationPreferences>): Promise<NotificationSettingsState>
+  sendTestNotification(): Promise<NotificationSettingsState>
+  onNotificationSettingsChanged(cb: (state: NotificationSettingsState) => void): () => void
+  reportVisibleConversations(ids: string[]): void
+  reportConversationsRead(ids: string[]): void
 
   // --- self-update ---
   /** Build version/sha + whether this copy can rebuild itself (source repo findable, packaged). */

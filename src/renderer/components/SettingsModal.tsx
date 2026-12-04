@@ -10,6 +10,7 @@ import type { Updates } from '../lib/useUpdates'
 import { useSyncedAnimation } from '../lib/useSyncedAnimation'
 import AgentLogo from './AgentLogo'
 import UpdatesSetting from './UpdatesSetting'
+import NotificationSettings from './NotificationSettings'
 
 const THEME_MODES: { value: ThemeMode; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -726,11 +727,12 @@ export default function SettingsModal({
               </>
             ) : page === 'beta' ? (
               <div className="sb-modal-group">
+                <div className="sb-beta-callout">
+                  <Warning size={16} />
+                  <span>Beta features are experimental and subject to change.</span>
+                </div>
+                <NotificationSettings />
                 <div className="sb-setting">
-                  <div className="sb-beta-callout">
-                    <Warning size={16} />
-                    <span>Beta features are experimental and subject to change.</span>
-                  </div>
                   <div className="sb-setting-title">Move stopped conversations down</div>
                   <div className="sb-seg" role="radiogroup" aria-label="Move stopped conversations down">
                     <button

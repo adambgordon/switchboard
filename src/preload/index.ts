@@ -64,7 +64,7 @@ const api: SwitchboardApi = {
   onTabActivate: (cb) => subscribe(IPC.tabActivate, cb as never),
   reportNavigation: (visit, record, revision) => ipcRenderer.send(IPC.navigationReport, visit, record, revision),
   stepNavigation: (direction) => ipcRenderer.send(IPC.navigationStep, direction),
-  interruptNavigation: (revision) => ipcRenderer.send(IPC.navigationInterrupt, revision),
+  interruptNavigation: (revision, opensWindow) => ipcRenderer.send(IPC.navigationInterrupt, revision, opensWindow),
   completeNavigation: (requestId, visit) => ipcRenderer.send(IPC.navigationComplete, requestId, visit),
   onNavigationCanceled: (cb) => subscribe(IPC.navigationCanceled, cb as never),
   getNavigationState: () => ipcRenderer.invoke(IPC.navigationStateGet),
@@ -90,6 +90,13 @@ const api: SwitchboardApi = {
   onWindowFocusChanged: (cb) => subscribe(IPC.windowFocusChanged, cb as never),
 
   getPathForFile: (file) => webUtils.getPathForFile(file),
+
+  getNotificationSettings: (waitForAccess = false) => ipcRenderer.invoke(IPC.notificationSettings, waitForAccess),
+  updateNotificationPreferences: (patch) => ipcRenderer.invoke(IPC.notificationUpdate, patch),
+  sendTestNotification: () => ipcRenderer.invoke(IPC.notificationTest),
+  onNotificationSettingsChanged: (cb) => subscribe(IPC.notificationChanged, cb as never),
+  reportVisibleConversations: (ids) => ipcRenderer.send(IPC.notificationVisible, ids),
+  reportConversationsRead: (ids) => ipcRenderer.send(IPC.notificationRead, ids),
 
   getUpdateInfo: () => ipcRenderer.invoke(IPC.updatesGetInfo),
   checkForUpdates: (force = false) => ipcRenderer.invoke(IPC.updatesCheck, force),

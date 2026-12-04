@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   chooserAgent,
   chooserTabId,
+  initializeChooserWindow,
   isChooserTab,
   newConversationTarget,
   strayChoosers
 } from '../src/renderer/lib/chooserTab'
 import {
   SPLIT_LIMITS,
+  activeTabId,
+  initialLayout,
   openSessionIds,
   paneReducer,
   snapshotPaneLayout,
@@ -15,6 +18,8 @@ import {
   type PaneLayout,
   type Tab
 } from '../src/renderer/lib/paneModel'
+import { NavigationCoordinator } from '../src/main/navigation'
+import type { NavigationCommand } from '../src/shared/navigation'
 
 /**
  * The new-conversation chooser is a tab with a reserved id. These pin the reserved namespace, the two
@@ -59,6 +64,74 @@ describe('newConversationTarget', () => {
     expect(newConversationTarget(l)).toEqual({ kind: 'open' })
     // Nothing active — the welcome screen over a chooser tab.
     expect(newConversationTarget(layout([pane('p0', [t(X)], -1)]))).toEqual({ kind: 'open' })
+  })
+})
+
+describe('initializing a new conversation window', () => {
+  it('opens a persistent folder chooser while a submitted visit to the other window keeps its focus', async () => {
+    let model = initialLayout('new')
+    const activated: NavigationCommand[] = []
+    const focused: number[] = []
+    const canceled: number[] = []
+    const nav = new NavigationCoordinator({
+      ownerOf: id => id === A ? 1 : undefined, exists: id => id === 1 || id === 2,
+      activate: (_id, command) => activated.push(command),
+      cancel: (_id, request) => canceled.push(request), focus: id => focused.push(id),
+      changed: () => {}, restoreTerminal: async () => false
+    })
+    nav.report(1, { sessionId: B, view: 'terminal' }, true)
+    nav.report(2, null, true)
+    nav.reveal(2, A, 'persistent', 'notification')
+    expect(activated).toHaveLength(1)
+    const unexpected = (): never => { throw new Error('A window chooser does not spawn a terminal') }
+    await initializeChooserWindow({ preselect: '/project' }, {
+      current: () => true, startAgent: unexpected, showTerminal: unexpected,
+      openChooser: dir => {
+        expect(dir).toBe('/project')
+        model = paneReducer(model, { type: 'open', sessionId: X, mode: 'persistent' })
+      }
+    })
+    nav.report(2, null, false)
+    nav.complete(1, activated[0].requestId, { sessionId: A, view: 'terminal' })
+    expect(model.panes[0].tabs).toEqual([t(X)])
+    expect(activeTabId(model)).toBe(X)
+    expect(canceled).toEqual([])
+    expect(focused).toEqual([1])
+  })
+
+  it.each([true, false])('places an explicitly requested agent or its folder fallback while current (%s)', async (success) => {
+    const shown: string[] = []
+    await initializeChooserWindow({ preselect: '/project', agent: 'codex' }, {
+      current: () => true,
+      startAgent: async (dir, agent) => {
+        shown.push('start ' + agent + ' ' + dir)
+        if (!success) throw new Error('Missing agent')
+        return { sessionId: B }
+      },
+      openChooser: dir => shown.push('choose ' + dir),
+      showTerminal: id => shown.push('show ' + id)
+    })
+    expect(shown).toEqual(['start codex /project', success ? 'show ' + B : 'choose /project'])
+  })
+
+  it.each([true, false])('leaves a newer visit in place when a requested spawn completes (%s)', async (success) => {
+    const shown: unknown[] = []
+    let current = true
+    let finish!: () => void
+    const wait = new Promise<void>(resolve => { finish = resolve })
+    const done = initializeChooserWindow({ preselect: '/folder', agent: 'claude' }, {
+      current: () => current,
+      startAgent: async () => {
+        await wait
+        if (!success) throw new Error('Folder disappeared')
+        return { sessionId: B }
+      },
+      openChooser: dir => shown.push(dir), showTerminal: id => shown.push(id)
+    })
+    current = false
+    finish()
+    await done
+    expect(shown).toEqual([])
   })
 })
 

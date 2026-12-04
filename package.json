@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "0.66.0",
+  "version": "0.67.0",
   "description": "A switchboard for your Claude Code and Codex conversations — browse, preview, resume, and start sessions.",
   "main": "./out/main/index.js",
   "author": "Adam Gordon",
@@ -71,6 +71,7 @@
   "build": {
     "appId": "dev.adamgordon.switchboard",
     "productName": "Switchboard",
+    "afterPack": "scripts/package-notifications.cjs",
     "directories": {
       "output": "dist"
     },

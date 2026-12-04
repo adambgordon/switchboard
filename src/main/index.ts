@@ -4,24 +4,28 @@ import { dirname, join } from 'node:path'
 import {
   registerIpc,
   disposeIpc,
+  stopNotifications,
   openExternalUrl,
   prepareWindowClose,
   releaseWindow,
+  presentWindow,
   setWindowOpener,
   initializeTabWorkspace,
   registerTabWindow,
   flushTabWorkspace,
   flushMetaStore,
   sessionWorkerServes,
-  navigationWindowFocused,
+  windowFocusChanged,
   killUpdateBuild
 } from './ipc'
+export { receiveNotificationUrl } from './ipc'
 import { applyStagedAtQuit, confirmHealthy, earlyLaunch } from './selfInstall'
 import { scheduleDockFix } from './dockFix'
 import { installAppMenu } from './menu'
 import { loadWindowState, saveWindowState, resolvePlacement } from './windowState'
 import { trafficLightPositionFor } from './trafficLights'
 import { wireWindowFocus } from './windowFocus'
+import { beforeQuit } from './quit'
 import { IPC, type WindowInit } from '../shared/types'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -132,12 +136,12 @@ function createWindow(init?: WindowInit): BrowserWindow {
     else if (saved?.maximized) win.maximize()
   }
 
-  win.on('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => presentWindow(win))
   // The renderer's focus flag comes from here and nowhere else — see windowFocus.ts for why it
   // cannot observe its own focus. Wired per window, and before it is shown, so the show()-triggered
   // focus is forwarded rather than missed.
   wireWindowFocus(win, (focused) => {
-    if (focused) navigationWindowFocused(win.webContents.id)
+    windowFocusChanged(win.webContents.id, focused)
     if (!win.isDestroyed()) win.webContents.send(IPC.windowFocusChanged, focused)
   })
   // Remember size + position + maximized/fullscreen so the next launch matches.
@@ -268,6 +272,7 @@ function runSmoke(): void {
       `SMOKE ${ok ? 'PASS' : 'FAIL'} | pty:${ptyOk} | worker:${worker} | window:${mounted ? 'mounted' : 'none'} | ${detail}`
     )
     // app.exit() intentionally skips before-quit, so release IPC-owned watchers explicitly.
+    stopNotifications(0)
     disposeIpc()
     app.exit(ok ? 0 : 1)
   }
@@ -295,12 +300,13 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-app.on('before-quit', () => {
+const QUIT_WITHDRAWAL_GRACE_MS = 1500
+app.on('before-quit', beforeQuit(() => stopNotifications(QUIT_WITHDRAWAL_GRACE_MS), () => {
   appQuitting = true
   flushTabWorkspace()
   flushMetaStore()
   disposeIpc()
-})
+}, () => app.quit()))
 
 // Runs after before-quit, which has already signaled every terminal of both agents to end.
 app.on('will-quit', () => applyStagedAtQuit(killUpdateBuild))

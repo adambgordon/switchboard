@@ -24,6 +24,7 @@ import {
   type AgentAvailability,
   type AgentKind,
   type ConversationIndexSnapshot,
+  type ConversationMeta,
   type PersistedTabLayout,
   type PtyBindKind,
   type PtySnapshot,
@@ -80,7 +81,12 @@ import { TranscriptLoader, type TranscriptSource } from './transcriptLoader'
 import { loadTabWorkspace, TabWorkspaceStore } from './tabWorkspaceStore'
 import { NavigationCoordinator } from './navigation'
 import type { NavigationVisit } from '../shared/navigation'
-import type { TurnSnapshot } from '../shared/turnActivity'
+import { DesktopNotifications } from './desktopNotifications'
+import { namedNotificationIds, notificationDestination, notificationLiveSessions, settleNotificationIndex } from './notificationLive'
+import { NotificationTracker } from './notificationTracker'
+import { NotificationRestore } from './notificationRestore'
+import { notificationClickId, sendNotificationCommand } from './notificationSender'
+import { readNotificationPreview } from './sessions/notificationPreview'
 
 const PROJECTS_ROOT = join(os.homedir(), '.claude', 'projects')
 
@@ -101,11 +107,14 @@ export function initializeTabWorkspace(
     (sessionId) => tabOwner.get(sessionId)
   )
   tabWorkspace.excludeSessions(hiddenSessionIds)
-  return tabWorkspace.takePrimary()
+  const primary = tabWorkspace.takePrimary()
+  notificationRestore.waitingForLayouts = primary !== null
+  return primary
 }
 
 export function registerTabWindow(webContentsId: number, layout: PersistedTabLayout | null): void {
   if (layout) tabWorkspace?.register(webContentsId, layout)
+  notificationRestore.register(webContentsId, layout?.panes.flatMap(p => p.sessionIds))
 }
 
 export function flushTabWorkspace(): void {
@@ -187,7 +196,12 @@ const navigation = new NavigationCoordinator({
   cancel: (windowId, requestId) => { sendToWindow(windowId, IPC.navigationCanceled, requestId) },
   focus: (windowId) => {
     const contents = webContents.fromId(windowId)
-    if (contents && !contents.isDestroyed()) BrowserWindow.fromWebContents(contents)?.focus()
+    const win = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null
+    if (win) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+    }
   },
   restoreTerminal: (windowId, sessionId, current) => {
     const pty = mgr?.findBySession(sessionId)
@@ -199,8 +213,114 @@ const navigation = new NavigationCoordinator({
   changed: (availability) => { broadcast(IPC.navigationStateChanged, availability) }
 })
 
-export function navigationWindowFocused(windowId: number): void {
-  navigation.focused(windowId)
+let desktopNotifications: DesktopNotifications | null = null
+let notificationTracker: NotificationTracker | null = null
+let indexedConversations = new Map<string, ConversationMeta>()
+let notificationIndexSettled = false
+const visibleConversations = new Map<number, Set<string>>()
+const initialNotificationBindings = new Map<string, { from: string; to: string }>()
+// The first observed identity can itself be a correction of a resumed terminal. Events before the
+// correction cannot be attributed to that terminal, even if its previous identity never qualified.
+const correctedNotificationPtys = new Map<string, number>()
+const emptyVisible: ReadonlySet<string> = new Set()
+let focusedNotificationWindow: number | null = null
+let startupClick: string | null = null
+let pendingNotificationVisit: { sessionId: string | null } | null = null
+const notificationRestore = new NotificationRestore()
+
+function syncNotifications(sessions?: readonly PtySession[]): void {
+  if (!desktopNotifications?.enabled || !notificationTracker) return
+  const visible = namedNotificationIds(focusedNotificationWindow === null ? emptyVisible :
+    visibleConversations.get(focusedNotificationWindow) ?? emptyVisible, initialNotificationBindings)
+  desktopNotifications.clear(visible)
+  notificationTracker.sync(
+    notificationLiveSessions(sessions ?? mgr?.list() ?? [], indexedConversations, hiddenSessionIds,
+      id => mgr?.confirmedCodexSession(id) ?? false, correctedNotificationPtys),
+    visible, desktopNotifications.state.preferences
+  )
+}
+
+export function windowFocusChanged(windowId: number, focused: boolean): void {
+  if (focused) {
+    navigation.focused(windowId)
+    focusedNotificationWindow = windowId
+  } else if (focusedNotificationWindow === windowId) focusedNotificationWindow = null
+  syncNotifications()
+}
+
+export function presentWindow(win: BrowserWindow): void {
+  notificationRestore.present(win.webContents.id, win, pendingNotificationVisit !== null)
+  revealNotificationWhenReady()
+}
+
+function revealNotificationWhenReady(): void {
+  if (!pendingNotificationVisit || !openWindow) return
+  const { sessionId } = pendingNotificationVisit
+  const destination = notificationDestination(sessionId, sessionId !== null && indexedConversations.has(sessionId),
+    hiddenSessionIds, notificationIndexSettled)
+  if (destination === 'wait') return
+  if (destination === 'drop') {
+    pendingNotificationVisit = null
+    return
+  }
+  const win = notificationRestore.windowForReveal(
+    sessionId, BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().at(-1), openWindow
+  )
+  if (!win) return
+  pendingNotificationVisit = null
+  if (sessionId !== null) navigation.reveal(win.webContents.id, sessionId, 'persistent', 'notification')
+  else {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  }
+}
+
+export function receiveNotificationUrl(url: string): void {
+  const context = installContext()
+  const id = context.installed && context.info ? notificationClickId(url, context.info.appId) : null
+  if (id) receiveNotificationClick(id)
+}
+
+function receiveNotificationClick(id: string): void {
+  if (!desktopNotifications) {
+    startupClick = id
+    return
+  }
+  const delivery = desktopNotifications.claim(id)
+  if (!delivery) return
+  pendingNotificationVisit = { sessionId: delivery.sessionId }
+  void conversationIndex.get().then(revealNotificationWhenReady, () => {})
+}
+
+function initializeNotifications(): void {
+  const context = installContext()
+  const bundle = process.platform === 'darwin' && context.installed && !process.env.SWITCHBOARD_SMOKE ? context.ownBundle : null
+  const label = process.env.SWITCHBOARD_DEV_LABEL?.trim().replace(/[^a-z0-9._-]/gi, '-') || 'default'
+  const file = app.isPackaged ? 'notifications.json' : 'notifications-dev-' + label + '.json'
+  const service = new DesktopNotifications(join(app.getPath('userData'), file),
+    bundle ? sendNotificationCommand.bind(null, bundle) : null,
+    state => broadcast(IPC.notificationChanged, state), () => {
+      if (service.enabled) syncNotifications()
+      else notificationTracker?.sync([], emptyVisible, service.state.preferences)
+    })
+  desktopNotifications = service
+  notificationTracker = new NotificationTracker({
+    owns: (pty, pending) => mgr?.ownsNotificationSession(pty.ptyId, pty.sessionId, pending) ?? false,
+    post: (id, kind, title, body, evidence) => service.post(id, kind, title, body, evidence),
+    matchedQuestion: (id, event) => service.matchedQuestion(id, event),
+    clear: id => service.clear([id]),
+    preview: async (meta, event) => {
+      const file = await (meta.agent === 'claude' ? resolveSessionFile(meta.sessionId) : resolveCodexFile(meta.sessionId))
+      return file ? readNotificationPreview(file, meta.agent, event) : null
+    }
+  })
+  syncNotifications()
+  if (startupClick) {
+    const id = startupClick
+    startupClick = null
+    receiveNotificationClick(id)
+  }
 }
 
 const SNAPSHOT_TIMEOUT_MS = 1000
@@ -240,6 +360,7 @@ function setWindowTabs(wcId: number, sessionIds: string[]): void {
   const releases = reconcileWindowTabs(tabOwner, wcId, sessionIds.filter((id) => !isHidden(id)), pendingTabClaims)
   for (const { ownerId, sessionId } of releases) sendToWindow(ownerId, IPC.tabRelease, sessionId)
   emitTabsElsewhere()
+  if (notificationRestore.reported(wcId)) revealNotificationWhenReady()
 }
 
 function sendToWindow(wcId: number | null, channel: string, ...args: unknown[]): boolean {
@@ -372,6 +493,10 @@ function cursorInWindow(wcId: number): boolean {
  * still running, with no window permitted to show it.
  */
 export function releaseWindow(webContentsId: number, preserveTabs = false): void {
+  visibleConversations.delete(webContentsId)
+  if (focusedNotificationWindow === webContentsId) focusedNotificationWindow = null
+  notificationRestore.closed(webContentsId)
+  if (!BrowserWindow.getAllWindows().some(w => !w.isDestroyed())) notificationRestore.waitingForLayouts = false
   mgr?.releaseOutputPause(`renderer:${webContentsId}`)
   for (const [requestId, pending] of pendingSnapshots) {
     if (pending.ownerId !== webContentsId) continue
@@ -410,6 +535,8 @@ export function releaseWindow(webContentsId: number, preserveTabs = false): void
   navigation.closed(webContentsId)
   tabWorkspace?.close(webContentsId, preserveTabs)
   if (released) emitActive()
+  else syncNotifications()
+  revealNotificationWhenReady()
 }
 
 /** Move live terminals out of a normally-closing window while its renderer can still serialize them. */
@@ -452,6 +579,7 @@ function forWindow(sessions: PtySession[], webContentsId: number): PtyState[] {
 function emitActive(): void {
   if (!mgr) return
   const sessions = mgr.list()
+  syncNotifications(sessions)
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) {
       w.webContents.send(IPC.ptyActiveChanged, forWindow(sessions, w.webContents.id))
@@ -528,6 +656,7 @@ const conversationIndex = new LatestTask(
     const resolveRoots = (cwds: readonly string[], missing: ReadonlySet<string>) =>
       getProjectRoots().resolveAll(cwds, missing)
     const store = getMetaStore()
+    const freshAtStart = store.pendingCount() === 0
     store.beginPass()
     const snapshot = await indexConversations(PROJECTS_ROOT, undefined, undefined, {
       resolveRoots,
@@ -535,6 +664,7 @@ const conversationIndex = new LatestTask(
     })
     // Only a pass that completed may close the launch window and forget unlisted files.
     store.endPass()
+    notificationIndexSettled = settleNotificationIndex(freshAtStart, store.pendingCount(), () => void reindexAndBroadcast())
     return retainHiddenSessions(snapshot, hiddenSessionIds)
   },
   (snapshot) => {
@@ -584,18 +714,13 @@ const conversationIndex = new LatestTask(
     // `resolveTurnActivity` needs — the timestamp is what distinguishes a live turn from one a
     // previous process abandoned, and sending only the state would protect every resumed
     // interrupted session forever.
-    if (mgr) {
-      const snapshots = new Map<string, TurnSnapshot>()
-      for (const group of groups) {
-        for (const conversation of group.conversations) {
-          snapshots.set(conversation.sessionId, {
-            turnState: conversation.turnState,
-            lastActivityAt: conversation.lastActivityAt
-          })
-        }
-      }
-      mgr.setTurnSnapshots(snapshots)
-    }
+    const byId = new Map<string, ConversationMeta>()
+    for (const group of groups) for (const conversation of group.conversations) byId.set(conversation.sessionId, conversation)
+    indexedConversations = byId
+    mgr?.setTurnSnapshots(byId)
+    desktopNotifications?.reconcile(byId, hiddenSessionIds, notificationIndexSettled)
+    syncNotifications()
+    revealNotificationWhenReady()
     const sig = JSON.stringify(snapshot)
     if (sig !== lastBroadcastSig) {
       lastBroadcastSig = sig
@@ -832,6 +957,7 @@ function parseMenuEntries(value: unknown): ConversationMenuEntry[] | null {
 }
 
 export function registerIpc(): void {
+  initializeNotifications()
   mgr = new PtyManager({
     claudeParkedJobs: { sessionsRoot: join(os.homedir(), '.claude', 'sessions') },
     // A resumed conversation is always indexed, so its row takes its folder from the index, never from
@@ -848,6 +974,8 @@ export function registerIpc(): void {
   // one, since ids are freshly generated and never reused, and the eviction policy only ever reads
   // that set for PTYs currently alive.
   mgr.on('exit', (ptyId: string, code: number | null, sessionId: string, provisional: boolean) => {
+    correctedNotificationPtys.delete(ptyId)
+    initialNotificationBindings.delete(ptyId)
     boundTabReservations.discardPty(ptyId)
     ptyOwner.delete(ptyId)
     if (provisional) navigation.retire(sessionId)
@@ -855,12 +983,17 @@ export function registerIpc(): void {
     broadcast(IPC.ptyExit, ptyId, code)
   })
   mgr.on('active-changed', () => emitActive())
+  mgr.on('identity-confirmed', () => syncNotifications())
   // A Codex PTY's sessionId changed. `kind` must be forwarded: it tells the renderer whether this
   // replaced a placeholder (everything keyed to it migrates) or corrected a terminal onto a different
   // real conversation (CONVERSATION-owned state — persisted seen/unread, earlier history stops —
   // stays put, while terminal-owned state — selection, current stop, surface, rail position — follows the
   // terminal). See PtyBindKind.
   mgr.on('bound', (ptyId: string, oldId: string, newId: string, kind: PtyBindKind) => {
+    if (kind === 'initial') {
+      initialNotificationBindings.set(ptyId, { from: oldId, to: newId })
+      notificationTracker?.bindInitial(ptyId, oldId, newId)
+    } else correctedNotificationPtys.set(ptyId, Date.now())
     boundTabReservations.discardPty(ptyId)
     const tabWindow = retireInitialTabClaim(
       tabOwner,
@@ -1097,6 +1230,8 @@ export function registerIpc(): void {
         collapseRail: true
       })
     }
+    notificationRestore.waitingForLayouts = false
+    revealNotificationWhenReady()
   })
   ipcMain.on(IPC.tabWorkspaceClear, () => tabWorkspace?.clear())
   // "Show me this" for a conversation another window already holds: focus that window and bring its
@@ -1112,11 +1247,26 @@ export function registerIpc(): void {
   ipcMain.on(IPC.navigationStep, (e, direction: number) => {
     if (direction === -1 || direction === 1) navigation.go(e.sender.id, direction)
   })
-  ipcMain.on(IPC.navigationInterrupt, (e, revision: number) => navigation.intent(e.sender.id, revision))
+  ipcMain.on(IPC.navigationInterrupt, (e, revision: number, opensWindow: boolean) =>
+    navigation.intent(e.sender.id, revision, opensWindow === true))
   ipcMain.on(IPC.navigationComplete, (e, requestId: number, visit: NavigationVisit | null) => {
     navigation.complete(e.sender.id, requestId, visit)
   })
   ipcMain.handle(IPC.navigationStateGet, () => navigation.availability)
+  ipcMain.handle(IPC.notificationSettings, (_e, waitForAccess: unknown) => desktopNotifications!.settings(waitForAccess === true))
+  ipcMain.handle(IPC.notificationUpdate, (_e, patch: unknown) => desktopNotifications!.update(patch))
+  ipcMain.handle(IPC.notificationTest, () => desktopNotifications!.test())
+  ipcMain.on(IPC.notificationVisible, (e, ids: unknown) => {
+    if (!Array.isArray(ids)) return
+    visibleConversations.set(e.sender.id, new Set(ids.filter((id): id is string => typeof id === 'string' && !!id).slice(0, 2)))
+    syncNotifications()
+  })
+  ipcMain.on(IPC.notificationRead, (_e, ids: unknown) => {
+    if (!Array.isArray(ids)) return
+    const read = namedNotificationIds(new Set(ids.filter((id): id is string => typeof id === 'string' && !!id)), initialNotificationBindings)
+    notificationTracker?.read([...read])
+    desktopNotifications?.clear(read)
+  })
   ipcMain.on(IPC.conversationResume, (e, sessionId: string) => {
     if (isHidden(sessionId)) return
     const owner = tabOwner.get(sessionId)
@@ -1194,7 +1344,13 @@ export function registerIpc(): void {
         dir !== null && (agent === 'claude' || agent === 'codex') ? { preselect: dir, agent } : { preselect: dir }
     })
   })
-  ipcMain.on(IPC.menuSetTabsEnabled, (_e, enabled: unknown) => setTabsMenuEnabled(enabled === true))
+  ipcMain.on(IPC.menuSetTabsEnabled, (_e, enabled: unknown) => {
+    setTabsMenuEnabled(enabled === true)
+    if (enabled === false) {
+      notificationRestore.waitingForLayouts = false
+      revealNotificationWhenReady()
+    }
+  })
   // Keep the OS window background in lockstep with the renderer's theme, so a live window resize
   // fills newly-exposed regions with the current --paper instead of flashing the other theme.
   ipcMain.on(IPC.windowSetBackgroundColor, (e, color: string) =>
@@ -1267,6 +1423,13 @@ export function registerIpc(): void {
       ticking = false
     })
   }, LIVE_TICK_MS)
+}
+
+export function stopNotifications(withdrawalGraceMs: number): Promise<void> | undefined {
+  notificationTracker?.dispose()
+  notificationTracker = null
+  pendingNotificationVisit = null
+  return desktopNotifications?.dispose(withdrawalGraceMs)
 }
 
 export function disposeIpc(): void {

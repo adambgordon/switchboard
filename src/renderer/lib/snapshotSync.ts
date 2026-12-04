@@ -15,3 +15,8 @@ export function startSnapshotSync<T>(
   }).catch(() => {})
   return () => { alive = false; off() }
 }
+
+/** A settings read or edit can return after another window has already pushed a newer revision. */
+export function newestRevision<T extends { revision: number }>(current: T | null, next: T): T {
+  return current && current.revision >= next.revision ? current : next
+}

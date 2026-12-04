@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { startSnapshotSync } from '../src/renderer/lib/snapshotSync'
+import { newestRevision, startSnapshotSync } from '../src/renderer/lib/snapshotSync'
 import type { ConversationIndexSnapshot } from '../src/shared/types'
 import type { UpdateCheckState } from '../src/shared/types'
 
 describe('snapshot subscription', () => {
+  it('keeps a pushed setting when earlier reads and edits return late', () => {
+    const read = { revision: 4, detail: 'title' }
+    const edit = { revision: 5, detail: 'preview' }
+    const otherWindow = { revision: 6, detail: 'generic' }
+    let state = newestRevision(null, read)
+    state = newestRevision(state, otherWindow)
+    expect(newestRevision(state, edit)).toBe(otherWindow)
+    expect(newestRevision(state, read)).toBe(otherWindow)
+    expect(newestRevision(state, { ...otherWindow })).toBe(otherWindow)
+  })
+
   it('keeps update status and activity together when a newer result beats the initial query', async () => {
     let push = (_snapshot: UpdateCheckState) => {}
     let finish = (_snapshot: UpdateCheckState) => {}
