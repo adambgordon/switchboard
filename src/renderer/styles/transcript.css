@@ -244,7 +244,9 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
 .md-code {
   font-family: var(--font-mono);
   font-variant-ligatures: none;
-  font-size: var(--text-xs);
+  /* --text-xs / --text-base, so code in body prose sits at the terminal size and code in a heading
+     or table keeps the same proportion to its text. */
+  font-size: 0.885em;
   background: var(--paper-code);
   border: 1px solid var(--rule);
   border-radius: var(--r-sm);
