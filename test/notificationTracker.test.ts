@@ -645,10 +645,10 @@ describe('NotificationTracker', () => {
     const a = live('one', question('new'))
     const b = live('two', finish('baseline'))
     sync([a, b], [], both)
-    expect(post.mock.calls).toEqual([['one', 'needs-input', 'Claude Code needs input', 'Title for one']])
+    expect(post.mock.calls).toEqual([['one', 'needs-input', 'Claude needs input', 'Title for one']])
     advance()
     sync([a, live('two', finish('new-finish'))], [], both)
-    expect(post.mock.calls.at(-1)).toEqual(['two', 'turn-finished', 'Claude Code finished a turn', 'Title for two'])
+    expect(post.mock.calls.at(-1)).toEqual(['two', 'turn-finished', 'Claude finished a turn', 'Title for two'])
   })
 
   it('allows a fast first event after binding, while a resumed terminal ignores its earlier history', () => {
@@ -860,7 +860,7 @@ describe('NotificationTracker', () => {
     const event = question('example')
     sync([live('sensitive-name', event), live('c', event, 'codex')])
     expect(post.mock.calls.map(([, , title, body]) => [title, body])).toEqual([
-      ['Claude Code needs input', ''], ['Codex needs input', '']
+      ['Claude needs input', ''], ['Codex needs input', '']
     ])
     expect(preview).not.toHaveBeenCalled()
   })
@@ -873,7 +873,7 @@ describe('NotificationTracker', () => {
     expect(preview.mock.calls).toEqual([[a.meta, q]])
     expect(post.mock.calls).toEqual([['c', 'needs-input', 'Codex needs input', 'Title for c']])
     await vi.advanceTimersByTimeAsync(0)
-    expect(post.mock.calls.at(-1)).toEqual(['a', 'needs-input', 'Claude Code needs input', 'Title for a\nShort answer'])
+    expect(post.mock.calls.at(-1)).toEqual(['a', 'needs-input', 'Claude needs input', 'Title for a\nShort answer'])
   })
 
   it('keeps a Codex banner and its preview when an external title exceeds the native frame limit', async () => {
@@ -931,7 +931,7 @@ describe('NotificationTracker', () => {
     await vi.advanceTimersByTimeAsync(0)
     finishFirst('Stale question')
     await vi.advanceTimersByTimeAsync(0)
-    expect(post.mock.calls).toEqual([['a', 'turn-finished', 'Claude Code finished a turn', 'Title for a\nNew answer']])
+    expect(post.mock.calls).toEqual([['a', 'turn-finished', 'Claude finished a turn', 'Title for a\nNew answer']])
   })
 
   it('withdraws delivered private detail on tightening or disable without raising it again after reenable', async () => {
