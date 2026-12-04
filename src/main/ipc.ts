@@ -10,7 +10,8 @@ import {
   powerMonitor,
   screen,
   webContents,
-  type MenuItemConstructorOptions
+  type MenuItemConstructorOptions,
+  type NativeImage
 } from 'electron'
 import os from 'node:os'
 import { join } from 'node:path'
@@ -1363,12 +1364,20 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.windowSyncTrafficLights, (e) =>
     syncTrafficLights(BrowserWindow.fromWebContents(e.sender))
   )
-  // Swap the macOS dock icon to match the user's "dark icon" preference. The renderer pushes the
-  // current choice on mount + on toggle (main can't read renderer localStorage). The light/dark PNGs
-  // ship via electron-builder `extraResources` (Contents/Resources) for the packaged app; in dev
-  // they're read straight from build/. No-op off macOS / when the dock is unavailable.
+  // Apply the user's "dark icon" preference to the macOS dock. The renderer pushes the current choice
+  // on mount + on toggle (main can't read renderer localStorage). A runtime dock image is shown
+  // exactly as given, without the system's own icon treatment (macOS 26 draws its Liquid Glass edges
+  // and highlights only on the bundle icon), so the packaged app overrides the dock only for the
+  // dark opt-in and otherwise clears the override (`null` restores the bundle icon; Electron's types
+  // omit it). The dark PNG ships via electron-builder `extraResources`; dev reads build/ and keeps
+  // setting icon.png, since an unpackaged bundle's own icon is Electron's. No-op off macOS / when the
+  // dock is unavailable.
   ipcMain.on(IPC.windowSetDockIcon, (_e, dark: boolean) => {
     if (process.platform !== 'darwin' || !app.dock) return
+    if (!dark && app.isPackaged) {
+      app.dock.setIcon(null as unknown as NativeImage)
+      return
+    }
     const file = dark ? 'icon-dark.png' : 'icon.png'
     const iconPath = app.isPackaged
       ? join(process.resourcesPath, file)
