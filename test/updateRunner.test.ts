@@ -19,6 +19,8 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
   const published: UpdateRunState[] = []
   let gate: Gate = { ok: true }
   let staged: Ready | null = null
+  let relaunches = 0
+  let checkNow: () => Promise<unknown> = async () => {}
   const deps: RunnerDeps = {
     preflight: async () => gate,
     start: () => {
@@ -36,6 +38,8 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
     removeSlotsExcept: (dir) => removed.push(dir),
     readLogTail: async () => 'npm ERR! build failed\n',
     pauseChecks: (p, dueNow) => paused.push(p ? 'pause' : dueNow ? 'resume now' : 'resume'),
+    checkNow: () => checkNow(),
+    relaunch: () => relaunches++,
     publish: (s) => published.push(s)
   }
   const runner = new UpdateRunner(deps, initial, opts)
@@ -47,6 +51,8 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
     published,
     setGate: (g: Gate) => (gate = g),
     stage: (r: Ready | null) => (staged = r),
+    relaunches: () => relaunches,
+    onCheckNow: (fn: () => Promise<unknown>) => (checkNow = fn),
     check: async (sha: string) => {
       runner.onCheck(behind(sha))
       await flush()
@@ -310,6 +316,123 @@ describe('UpdateRunner', () => {
     h.runner.kill()
     await h.builds[0].exit(null, 'SIGTERM')
     expect(h.runner.state).toEqual({ phase: 'idle', log: '' })
+  })
+
+  describe('Relaunch now', () => {
+    const readyC: UpdateRunState = { phase: 'ready', log: '', readySha: C }
+
+    it('relaunches at once when the check finds nothing newer', async () => {
+      const h = harness(readyC)
+      h.onCheckNow(async () => h.runner.onCheck(behind(C)))
+      await h.runner.relaunchWhenCurrent()
+      expect(h.builds).toHaveLength(0)
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('shows the queued relaunch before the check answers', async () => {
+      const h = harness(readyC)
+      let answer: () => void = () => {}
+      h.onCheckNow(() => new Promise<void>((r) => (answer = r)))
+      const done = h.runner.relaunchWhenCurrent()
+      expect(h.published).toEqual([{ ...readyC, relaunchQueued: true }])
+      expect(h.relaunches()).toBe(0)
+      answer()
+      await done
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('waits for a newer build the check starts, then relaunches into it', async () => {
+      const h = harness(readyC)
+      h.onCheckNow(async () => h.runner.onCheck(behind(D)))
+      await h.runner.relaunchWhenCurrent()
+      await flush()
+      expect(h.builds).toHaveLength(1)
+      expect(h.relaunches()).toBe(0)
+      expect(h.runner.state).toEqual({ ...readyC, relaunchQueued: true })
+      h.stage(ready(D))
+      await h.builds[0].exit(0)
+      expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: D, relaunchQueued: true })
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('relaunches into the older stage when the newer build fails', async () => {
+      const h = harness(readyC)
+      h.onCheckNow(async () => h.runner.onCheck(behind(D)))
+      await h.runner.relaunchWhenCurrent()
+      await flush()
+      await h.builds[0].exit(30)
+      expect(h.runner.state).toEqual({ ...readyC, relaunchQueued: true })
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('relaunches into the older stage when the clone refuses the newer build', async () => {
+      const h = harness(readyC)
+      h.setGate({ ok: false, reason: 'dirty' })
+      h.onCheckNow(async () => h.runner.onCheck(behind(D)))
+      await h.runner.relaunchWhenCurrent()
+      await flush()
+      expect(h.builds).toHaveLength(0)
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('relaunches when the check itself fails', async () => {
+      const h = harness(readyC)
+      h.onCheckNow(async () => {
+        throw new Error('offline')
+      })
+      await h.runner.relaunchWhenCurrent()
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('waits for a build that was already running', async () => {
+      const h = harness(readyC)
+      await h.check(D)
+      await h.runner.relaunchWhenCurrent()
+      expect(h.relaunches()).toBe(0)
+      h.stage(ready(D))
+      await h.builds[0].exit(0)
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('relaunches once when a build ends while the check is still answering', async () => {
+      const h = harness(readyC)
+      h.onCheckNow(async () => {
+        h.runner.onCheck(behind(D))
+        await flush()
+        await h.builds[0].exit(30)
+      })
+      await h.runner.relaunchWhenCurrent()
+      await flush()
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('a second click while queued does not relaunch twice', async () => {
+      const h = harness(readyC)
+      h.onCheckNow(async () => h.runner.onCheck(behind(C)))
+      await Promise.all([h.runner.relaunchWhenCurrent(), h.runner.relaunchWhenCurrent()])
+      expect(h.relaunches()).toBe(1)
+    })
+
+    it('a quit while waiting drops the queued relaunch', async () => {
+      vi.spyOn(process, 'kill').mockImplementation(() => true)
+      const h = harness(readyC)
+      await h.check(D)
+      await h.runner.relaunchWhenCurrent()
+      h.runner.kill()
+      await h.builds[0].exit(null, 'SIGTERM')
+      expect(h.relaunches()).toBe(0)
+    })
+
+    it('a quit while the check answers drops the queued relaunch', async () => {
+      const h = harness(readyC)
+      let answer: () => void = () => {}
+      h.onCheckNow(() => new Promise<void>((r) => (answer = r)))
+      const done = h.runner.relaunchWhenCurrent()
+      h.runner.kill()
+      answer()
+      await done
+      expect(h.relaunches()).toBe(0)
+    })
   })
 
   it('does not auto-build a commit a rollback rejected', async () => {

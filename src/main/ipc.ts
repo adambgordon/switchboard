@@ -427,6 +427,8 @@ const updateRunner = new UpdateRunner(
     removeSlotsExcept,
     readLogTail,
     pauseChecks: (paused, dueNow) => updateChecks.setPaused(paused, dueNow),
+    checkNow: () => updateChecks.check(true),
+    relaunch: relaunchForUpdate,
     publish: (state) => broadcast(IPC.updatesRunStateChanged, state)
   },
   fakeRunState ?? initialRunState(),
@@ -1403,7 +1405,7 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.updatesCheckStateGet, () => updateChecks.state)
   ipcMain.handle(IPC.updatesRun, () => updateRunner.retry())
   ipcMain.handle(IPC.updatesRunStateGet, () => updateRunner.state)
-  ipcMain.on(IPC.updatesRelaunch, () => relaunchForUpdate())
+  ipcMain.on(IPC.updatesRelaunch, () => void updateRunner.relaunchWhenCurrent())
   powerMonitor.on('resume', onUpdateCheckWake)
   if (process.env.SWITCHBOARD_SMOKE !== '1' && process.env.SWITCHBOARD_FAKE_UPDATING !== '1') {
     updateChecks.start()

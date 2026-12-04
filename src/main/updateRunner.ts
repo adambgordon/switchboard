@@ -20,6 +20,10 @@ export interface RunnerDeps {
   readLogTail(): Promise<string>
   /** Checks pause only while a build is in flight. `dueNow` resumes them with an immediate check. */
   pauseChecks(paused: boolean, dueNow?: boolean): void
+  /** A fresh check, whose result reaches onCheck before it resolves. */
+  checkNow(): Promise<unknown>
+  /** Quit, apply READY's slot, and launch again. */
+  relaunch(): void
   publish(s: UpdateRunState): void
 }
 
@@ -28,6 +32,8 @@ export class UpdateRunner {
   private inFlight = false
   private regating = false
   private pid: number | null = null
+  /** Relaunch now's progress: its check, then any build, then sent. It is sent at most once. */
+  private relaunchStep: 'none' | 'checking' | 'waiting' | 'sent' = 'none'
   private lastBehindSha: string | null = null
   private lastFailedSha: string | null
   private readonly rejectedSha: string | null
@@ -108,8 +114,36 @@ export class UpdateRunner {
     void this.build(this.lastBehindSha)
   }
 
-  /** Stop an in-flight build. The child leads its own process group, so the whole tree goes. */
+  /**
+   * Relaunch now. `main` is checked first, and when that starts a newer build, or one is already
+   * running, the relaunch waits for it to end, so it applies the newest stage. A build that fails or
+   * can't start leaves the older stage in READY, and the relaunch applies that one.
+   */
+  async relaunchWhenCurrent(): Promise<void> {
+    if (this.relaunchStep !== 'none') return
+    this.relaunchStep = 'checking'
+    this.set(this.run)
+    try {
+      await this.deps.checkNow()
+    } catch {
+      /* a failed check starts no build, so the relaunch goes ahead */
+    }
+    if (this.relaunchStep === 'checking') this.relaunchStep = 'waiting'
+    this.relaunchIfSettled()
+  }
+
+  private relaunchIfSettled(): void {
+    if (this.relaunchStep !== 'waiting' || this.inFlight) return
+    this.relaunchStep = 'sent'
+    this.deps.relaunch()
+  }
+
+  /**
+   * Stop an in-flight build. The child leads its own process group, so the whole tree goes. Only a quit
+   * kills a build, and the quit already decided whether to relaunch, so a queued relaunch is dropped.
+   */
   kill(): void {
+    this.relaunchStep = 'none'
     if (this.pid === null) return
     try {
       process.kill(-this.pid, 'SIGTERM')
@@ -119,11 +153,19 @@ export class UpdateRunner {
   }
 
   private set(next: UpdateRunState): void {
-    this.run = next
-    this.deps.publish(next)
+    this.run = this.relaunchStep === 'none' ? next : { ...next, relaunchQueued: true }
+    this.deps.publish(this.run)
   }
 
   private async build(sha: string | null): Promise<void> {
+    try {
+      await this.runBuild(sha)
+    } finally {
+      this.relaunchIfSettled()
+    }
+  }
+
+  private async runBuild(sha: string | null): Promise<void> {
     this.inFlight = true
     // Anything already staged (ready, or a swap that failed) keeps showing while a newer build runs.
     const restage = this.run.readySha !== undefined
