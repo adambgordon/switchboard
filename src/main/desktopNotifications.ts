@@ -395,7 +395,6 @@ export class DesktopNotifications {
     if (this.phase === 'active' && this.send && this.posts.size && !this.flushing) {
       this.flushing = this.enqueue(async () => {
         try {
-          if (!await removals) return
           while (this.phase === 'active' && this.posts.size) {
             // A replacement can be shown once its predecessor has been withdrawn.
             if (this.withdrawalFailed && !this.withdrawing) return

@@ -53,8 +53,12 @@ function codexInputReplay() {
   const iso = (at: number) => new Date(at).toISOString()
   const call = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
     payload: { type: 'function_call', name: 'request_user_input', call_id: id } })
+  const output = (at: number, id: string) => ({ type: 'response_item', timestamp: iso(at),
+    payload: { type: 'function_call_output', call_id: id } })
+  const turn = (at: number, type: 'task_complete' | 'task_started') => ({ type: 'event_msg', timestamp: iso(at),
+    payload: { type, turn_id: 't' } })
   const q = call(1200, 'q')
-  const answer = { type: 'response_item', timestamp: iso(1300), payload: { type: 'function_call_output', call_id: 'q' } }
+  const answer = output(1300, 'q')
   const parse = (...tail: object[]) => {
     const rows = [
       { type: 'session_meta', payload: { cwd: '/sample' } },
@@ -65,7 +69,7 @@ function codexInputReplay() {
     return extractCodexMetaFromText(rows.map(row => JSON.stringify(row)).join('\n'), 'c', Date.now(), 1)!
   }
   const acrossTurn = (at: number, type: 'task_complete' | 'task_started' = 'task_complete') => {
-    const boundary = { type: 'event_msg', timestamp: iso(at), payload: { type, turn_id: 't' } }
+    const boundary = turn(at, type)
     return at < 1300 ? parse(q, boundary, answer) : parse(q, answer, boundary)
   }
   const deliveries: (number | 'clear')[] = []
@@ -76,15 +80,63 @@ function codexInputReplay() {
   })
   const prefs = { ...both, turnFinished: false }
   tracker.sync([], new Set(), prefs)
-  const publish = (now: number, meta: ConversationMeta, receipt: number, visible = false) => {
+  const publish = (now: number, meta: ConversationMeta, receipt: number | null, visible = false) => {
     vi.setSystemTime(now)
     tracker.sync([{ ...live('c', undefined, 'codex', receipt), meta }], new Set(visible ? ['c'] : []), prefs)
   }
   return { publish, deliveries, initial: parse(), asking: parse(q), answered: parse(q, answer), acrossTurn,
+    turnOnly: (at: number, type: 'task_complete' | 'task_started') => parse(turn(at, type)),
+    reusedId: parse(q, output(1230, 'q'), call(1240, 'q'), answer),
+    parallelCall: parse(q, call(1200, 'other'), answer, output(1310, 'other')),
     otherPending: parse(q, call(1245, 'other'), answer) }
 }
 
 describe('NotificationTracker', () => {
+  it.each(['answered', 'reusedId', 'parallelCall'] as const)(
+    'matches a late answer after an explicit terminal clear by call ID and request time (%s)', source => {
+      const r = codexInputReplay()
+      r.publish(1190, r.initial, 1190)
+      r.publish(1210, r.asking, 1190)
+      r.publish(1215, r.asking, 1190, true)
+      r.publish(1220, r.asking, null, true)
+      r.publish(1230, r.asking, null)
+      r.publish(1250, r.asking, 1250)
+      r.publish(1400, r.asking, 1400)
+      r.publish(1450, r[source], 1400)
+      r.publish(1460, r[source], 1400)
+      expect(r.deliveries).toEqual(source === 'answered' ? [1190, 'clear', 1250] : [1190, 'clear', 1250, 'clear'])
+    })
+
+  it.each(['index first', 'receipt first'])('posts both receipts on opposite sides of a completed turn (%s)', order => {
+    const r = codexInputReplay()
+    const ended = r.turnOnly(1350, 'task_complete')
+    r.publish(1100, r.initial, 1100)
+    if (order === 'index first') r.publish(1380, ended, 1100)
+    r.publish(1400, order === 'index first' ? ended : r.initial, 1400)
+    r.publish(1450, ended, 1400)
+    r.publish(1460, ended, 1400)
+    r.publish(1500, ended, 1500)
+    expect(r.deliveries).toEqual([1100, 'clear', 1400])
+  })
+
+  it.each(['none', 'first receipt', 'last receipt'])('coalesces repeated receipts without a strict turn boundary (%s)', edge => {
+    const r = codexInputReplay()
+    r.publish(1100, r.initial, 1100)
+    r.publish(1400, r.initial, 1400)
+    const indexed = edge === 'none' ? r.initial : r.turnOnly(edge === 'first receipt' ? 1100 : 1400, 'task_started')
+    r.publish(1450, indexed, 1400)
+    expect(r.deliveries).toEqual(edge === 'last receipt' ? [1100, 'clear'] : [1100])
+  })
+
+  it('keeps the first receipt available to a late answer when completion coincides with that receipt', () => {
+    const r = codexInputReplay()
+    r.publish(1250, r.initial, 1250)
+    r.publish(1400, r.initial, 1400)
+    r.publish(1450, r.turnOnly(1250, 'task_complete'), 1400)
+    r.publish(1460, r.acrossTurn(1250), 1400)
+    expect(r.deliveries).toEqual([1250, 'clear'])
+  })
+
   it.each(['receipt first', 'index first'] as const)('recognizes the approval beyond a completed turn (%s)', order => {
     const r = codexInputReplay()
     const ended = r.acrossTurn(1350)

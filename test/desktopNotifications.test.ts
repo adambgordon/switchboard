@@ -406,6 +406,59 @@ describe('desktop notification delivery', () => {
     expect(service.state.error).toBeNull()
   })
 
+  it.each(['pending', 'retry in flight', 'retry failed', 'superseded', 'read', 'disabled'] as const)(
+    'uses the current withdrawal result when a queued approval gets past a held status check (%s)', async mode => {
+      const status = pendingPermission()
+      const first = pendingPermission()
+      const retry = pendingPermission()
+      let attempts = 0
+      const { service, posts, requests } = desktop(r => {
+        if (r.op === 'status') return status.promise
+        if (r.op === 'remove') return (++attempts === 1 ? first : retry).promise
+        return Promise.resolve('authorized')
+      })
+      await service.update({ needsInput: true })
+      service.post('one', 'needs-input', 'Old', '')
+      await settle()
+      const old = posts()[0].id
+      service.clear(['one'])
+      await settle()
+      await service.settings()
+      service.post('one', 'needs-input', 'New', '')
+      first.reject(Error('offline'))
+      await settle()
+      expect(service.state.error).toMatch(/clear a banner/)
+      expect(requests.map(r => r.op)).toEqual(['authorize', 'post', 'remove', 'status'])
+
+      const check = service.settings(true)
+      await settle()
+      expect(requests.filter(r => r.op === 'remove')).toEqual([{ op: 'remove', ids: [old] }, { op: 'remove', ids: [old] }])
+      if (mode === 'retry failed') retry.reject(Error('still offline'))
+      else if (mode !== 'retry in flight') retry.resolve('authorized')
+      await settle()
+      if (mode === 'superseded') service.post('one', 'needs-input', 'Latest', '')
+      if (mode === 'read') service.clear(['one'])
+      if (mode === 'disabled') await service.update({ needsInput: false })
+      expect(posts().map(p => p.title)).toEqual(['Old'])
+
+      status.resolve('authorized')
+      if (mode === 'retry in flight') {
+        await settle()
+        expect(posts().map(p => p.title)).toEqual(['Old'])
+        retry.resolve('authorized')
+      }
+      await check
+      await settle()
+      const expected = mode === 'pending' || mode === 'retry in flight' ? ['Old', 'New']
+        : mode === 'superseded' ? ['Old', 'Latest'] : ['Old']
+      expect(posts().map(p => p.title)).toEqual(expected)
+      expect(attempts).toBe(2)
+      expect(JSON.parse(readFileSync(file, 'utf8')).remove).toEqual(mode === 'retry failed' ? [old] : [])
+      if (mode === 'retry failed') expect(service.state.error).toMatch(/clear a banner/)
+      else expect(service.state.error).toBeNull()
+    }
+  )
+
   it('does not retry a failed withdrawal just because an unrelated post finishes', async () => {
     const held = pendingPermission()
     let offline = true

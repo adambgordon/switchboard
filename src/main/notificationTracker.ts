@@ -75,6 +75,8 @@ function settledQuestion(
   const call = { at: answer.requestedAt, sourceId: answer.sourceId }
   if (!sameQuestion(current, call, boundary, answer)) return
   if (!current.sourceId) {
+    // The terminal can clear a known call before the index publishes its answer.
+    if (state.answered?.sourceId === call.sourceId && state.answered.at === call.at) return
     // An index pass can contain both call and answer. A timestamp alone must fall inside that
     // call's lifetime, and a different open call must not account for the same receipt.
     const open = meta?.notificationEvent
@@ -218,7 +220,10 @@ export class NotificationTracker {
     state.lastReceiptAt = receipt
     if (receipt === null || receipt < boundary || receipt <= (state.answered?.through ?? 0)) state.runtimeAt = null
     else {
-      const first = state.runtimeAt ?? unconfirmedAt ?? receipt
+      // If the index caught up after both terminal signals, start the later turn at its own receipt.
+      const current = state.current
+      const laterTurn = current?.kind === 'needs-input' && !current.sourceId && current.at < boundary && boundary < receipt
+      const first = laterTurn ? receipt : state.runtimeAt ?? unconfirmedAt ?? receipt
       // The transcript can identify this prompt after its first terminal receipt. Keep that receipt
       // even while the structured call's newer timestamp drives the liveness dot.
       const matchesCall = parsed?.kind === 'needs-input' && sameQuestion({ at: first }, parsed, boundary, answer)
