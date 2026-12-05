@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { UpdateCheck, UpdateInfo, UpdateRunReason } from '@shared/types'
+import { checksOnOpen } from '../lib/updateAttention'
 import type { Updates } from '../lib/useUpdates'
 
 // The documented manual update (README / AGENTS.md "Update Switchboard"), shown when this copy can't
@@ -82,10 +83,10 @@ function useCyclingDots(active: boolean): string {
   return '.'.repeat(dotCount)
 }
 
-function UpdatingStatus({ dots }: { dots: string }): ReactNode {
+function ProgressStatus({ label, dots }: { label: string; dots: string }): ReactNode {
   return (
     <span className="sb-update-status sb-update-status-updating">
-      <span>Updating</span>
+      <span>{label}</span>
       <span className="sb-update-dots">
         <span>{dots}</span>
         <span className="sb-update-dots-measure" aria-hidden="true">...</span>
@@ -109,17 +110,17 @@ interface Props {
  * into a staged update. See useUpdates.ts and src/main/updateRunner.ts.
  */
 export default function UpdatesSetting({ updates }: Props): ReactNode {
-  const { info, check, checking, phase, reason, log, runCheck, runUpdate, relaunch } = updates
+  const { info, check, checking, phase, reason, log, relaunchQueued, runCheck, runUpdate, relaunch } = updates
   const [copied, setCopied] = useState(false)
   const mounted = useRef(true)
   const logRef = useRef<HTMLPreElement>(null)
-  const updatingDots = useCyclingDots(phase === 'building')
+  const updatingDots = useCyclingDots(phase === 'building' || relaunchQueued)
 
-  // Re-check when the page (re)opens, but never disturb an in-flight / finished run — a re-check only
-  // touches `checking`/`check`, so the gear/nav dot stays put (runCheck keeps the last result).
+  // Re-check when the page (re)opens. A re-check only touches `checking`/`check`, so the gear/nav dot
+  // stays put (runCheck keeps the last result).
   useEffect(() => {
     mounted.current = true
-    if (phase === 'idle' && !checking) void runCheck()
+    if (checksOnOpen(phase, checking)) void runCheck()
     return () => {
       mounted.current = false
     }
@@ -152,7 +153,8 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
     </button>
   )
   let button: ReactNode = null
-  if (phase === 'ready') button = btn('Relaunch now', () => relaunch())
+  if (relaunchQueued) button = btn('Relaunching…', () => {}, true)
+  else if (phase === 'ready') button = btn('Relaunch now', () => relaunch())
   else if (phase === 'failed')
     button = btn('Try again', () => (reason === 'swap-denied' ? relaunch() : void runUpdate()))
   else if (manual) button = btn(copied ? 'Copied' : 'Copy command', copyCmd)
@@ -170,18 +172,23 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
   // shift — the disabled "Checking…" button already signals activity, and a non-empty status differs
   // from it so it never reads twice. On the first check there's no prior status (empty);
   // .sb-update-status reserves a line's height in CSS so it doesn't shift when it fills.
+  // A queued relaunch is either running its own check of `main` or waiting on a newer build. Checks
+  // pause while a build runs, so `checking` tells the two apart.
+  const relaunchLabel = checking ? 'Checking for a newer version' : 'Finishing a newer update first'
   const displayStatus: ReactNode =
-    phase === 'building'
-      ? <UpdatingStatus dots={updatingDots} />
-      : phase === 'ready'
-        ? 'Update ready, applies when you quit'
-        : text
-          ? text.status
-          : checking
-            ? check
-              ? statusText(check)
-              : ''
-            : statusText(check)
+    relaunchQueued
+      ? <ProgressStatus label={relaunchLabel} dots={updatingDots} />
+      : phase === 'building'
+        ? <ProgressStatus label="Updating" dots={updatingDots} />
+        : phase === 'ready'
+          ? 'Update ready, applies when you quit'
+          : text
+            ? text.status
+            : checking
+              ? check
+                ? statusText(check)
+                : ''
+              : statusText(check)
 
   return (
     <div className="sb-setting">

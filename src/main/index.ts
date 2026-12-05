@@ -16,7 +16,8 @@ import {
   flushMetaStore,
   sessionWorkerServes,
   windowFocusChanged,
-  killUpdateBuild
+  killUpdateBuild,
+  beginUpdateQuit
 } from './ipc'
 export { receiveNotificationUrl } from './ipc'
 import { applyStagedAtQuit, confirmHealthy, earlyLaunch } from './selfInstall'
@@ -301,6 +302,8 @@ app.on('window-all-closed', () => {
 })
 
 const QUIT_WITHDRAWAL_GRACE_MS = 1500
+// Registered first, because the handler below can hold the quit while updates could still act.
+app.on('before-quit', beginUpdateQuit)
 app.on('before-quit', beforeQuit(() => stopNotifications(QUIT_WITHDRAWAL_GRACE_MS), () => {
   appQuitting = true
   flushTabWorkspace()

@@ -183,13 +183,16 @@ const asReason = (v: string | undefined): UpdateRunReason | null =>
 
 /**
  * Dev/QA override for the update-run state, read from `SWITCHBOARD_FAKE_UPDATE_RUN`: `building`,
- * `ready`, `failed[:reason]` or `blocked:<reason>`. Returns null when unset or unrecognized.
+ * `ready[:relaunching]`, `failed[:reason]` or `blocked:<reason>`. Returns null when unset or unrecognized.
  */
 export function parseFakeRun(value: string | undefined): UpdateRunState | null {
   if (!value) return null
   const [phase, raw] = value.trim().split(':')
   if (phase === 'building' && raw === undefined) return { phase: 'building', log: '' }
   if (phase === 'ready' && raw === undefined) return { phase: 'ready', log: '', readySha: '0000000' }
+  if (phase === 'ready' && raw === 'relaunching') {
+    return { phase: 'ready', log: '', readySha: '0000000', relaunchQueued: true }
+  }
   if (phase === 'failed') {
     const reason = raw === undefined ? 'build' : asReason(raw)
     return reason ? { phase: 'failed', reason, log: '» Previewing a failed update…\n' } : null

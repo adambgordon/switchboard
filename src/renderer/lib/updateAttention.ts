@@ -18,3 +18,11 @@ export function updateAttention(
   if (phase === 'blocked' && reason === 'no-clone' && check?.status === 'behind') return 'action'
   return null
 }
+
+/**
+ * Opening the Updates page checks again unless a check is running or the run is busy or stuck. A
+ * ready update is checked too, because a newer `main` builds again over it.
+ */
+export function checksOnOpen(phase: UpdateRunPhase, checking: boolean): boolean {
+  return (phase === 'idle' || phase === 'ready') && !checking
+}

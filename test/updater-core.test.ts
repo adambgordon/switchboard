@@ -17,7 +17,7 @@ import {
   viaLoginShell,
   volumeRootOf
 } from '../src/main/updater-core'
-import { updateAttention } from '../src/renderer/lib/updateAttention'
+import { checksOnOpen, updateAttention } from '../src/renderer/lib/updateAttention'
 
 const here = dirname(fileURLToPath(import.meta.url)) // <repo>/test
 const repoRoot = resolve(here, '..') // <repo> — has .git + package.json name "switchboard"
@@ -184,6 +184,18 @@ describe('updateAttention', () => {
   })
 })
 
+describe('checksOnOpen', () => {
+  it('checks an idle or ready run when no check is running, and nothing else', () => {
+    expect(checksOnOpen('idle', false)).toBe(true)
+    expect(checksOnOpen('ready', false)).toBe(true)
+    expect(checksOnOpen('ready', true)).toBe(false)
+    expect(checksOnOpen('idle', true)).toBe(false)
+    expect(checksOnOpen('building', false)).toBe(false)
+    expect(checksOnOpen('failed', false)).toBe(false)
+    expect(checksOnOpen('blocked', false)).toBe(false)
+  })
+})
+
 describe('shouldAutoBuild', () => {
   const base = { check: { status: 'behind' as const, sha: 'dddd' }, building: false, readySha: null, lastFailedSha: null, rejectedSha: null }
 
@@ -210,6 +222,7 @@ describe('parseFakeRun', () => {
   it('parses the forms the Updates control can show', () => {
     expect(parseFakeRun('building')).toEqual({ phase: 'building', log: '' })
     expect(parseFakeRun('ready')).toEqual({ phase: 'ready', log: '', readySha: '0000000' })
+    expect(parseFakeRun('ready:relaunching')).toEqual({ phase: 'ready', log: '', readySha: '0000000', relaunchQueued: true })
     expect(parseFakeRun('failed')).toMatchObject({ phase: 'failed', reason: 'build' })
     expect(parseFakeRun('failed:swap-denied')).toMatchObject({ phase: 'failed', reason: 'swap-denied' })
     expect(parseFakeRun('blocked:dirty')).toEqual({ phase: 'blocked', reason: 'dirty', log: '' })

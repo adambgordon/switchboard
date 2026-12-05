@@ -79,7 +79,8 @@ it('wires workspace persistence and IPC teardown to the quit that proceeds to wi
     flushTabWorkspace: () => calls.push('save ' + workspace),
     flushMetaStore: () => calls.push('save metadata'),
     disposeIpc: () => calls.push('dispose IPC'),
-    killUpdateBuild: () => {}
+    killUpdateBuild: () => {},
+    beginUpdateQuit: () => calls.push('begin update quit')
   }))
   vi.doMock('../src/main/selfInstall', () => ({
     earlyLaunch: () => 'continue',
@@ -89,12 +90,15 @@ it('wires workspace persistence and IPC teardown to the quit that proceeds to wi
     await import('../src/main/index')
     events.emit('before-quit', first)
     expect(first.preventDefault).toHaveBeenCalledOnce()
-    expect(calls).toEqual(['withdraw'])
+    // Updates stop acting before the withdrawal can hold the quit.
+    expect(calls).toEqual(['begin update quit', 'withdraw'])
     workspace = 'last tab change'
     acknowledge()
     await withdrawal
     expect(resumed.preventDefault).not.toHaveBeenCalled()
-    expect(calls).toEqual(['withdraw', 'save last tab change', 'save metadata', 'dispose IPC'])
+    expect(calls).toEqual([
+      'begin update quit', 'withdraw', 'begin update quit', 'save last tab change', 'save metadata', 'dispose IPC'
+    ])
     events.emit('will-quit')
     expect(calls.at(-1)).toBe('apply update')
   } finally {

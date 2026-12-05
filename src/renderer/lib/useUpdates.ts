@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import type { UpdateCheck, UpdateCheckState, UpdateInfo, UpdateRunPhase, UpdateRunReason } from '@shared/types'
+import type { UpdateCheck, UpdateCheckState, UpdateInfo, UpdateRunPhase, UpdateRunReason, UpdateRunState } from '@shared/types'
 import { startSnapshotSync } from './snapshotSync'
 import { updateAttention, type UpdateAttention } from './updateAttention'
 
@@ -17,6 +17,8 @@ export interface Updates {
   reason: UpdateRunReason | undefined
   /** Tail of a failed build's log. */
   log: string
+  /** Relaunch now waits on a check, or on a newer build to finish staging. */
+  relaunchQueued: boolean
   /** This copy can rebuild itself (its source clone is findable). */
   canSelfUpdate: boolean
   attention: UpdateAttention
@@ -39,7 +41,7 @@ export function useUpdates(): Updates {
   const [{ check, checking }, setCheckState] = useState<UpdateCheckState>({
     check: null, checking: !fakeUpdating
   })
-  const [run, setRun] = useState<{ phase: UpdatePhase; reason?: UpdateRunReason; log: string }>({
+  const [run, setRun] = useState<UpdateRunState>({
     phase: 'idle',
     log: ''
   })
@@ -75,6 +77,7 @@ export function useUpdates(): Updates {
     phase: run.phase,
     reason: run.reason,
     log: run.log,
+    relaunchQueued: run.relaunchQueued === true,
     canSelfUpdate,
     attention,
     needsAttention: attention !== null,

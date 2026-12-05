@@ -464,7 +464,7 @@ export const IPC = {
   updatesRun: 'updates:run', // Try again: start the background build, ignoring a failed commit's suppression
   updatesRunStateGet: 'updates:runStateGet',
   updatesRunStateChanged: 'updates:runStateChanged', // push (UpdateRunState)
-  updatesRelaunch: 'updates:relaunch', // renderer -> main: quit, apply the staged update, relaunch
+  updatesRelaunch: 'updates:relaunch', // renderer -> main: check main, wait for a newer build, then quit, apply and relaunch
   appMounted: 'app:mounted' // renderer -> main: the app rendered; the first window's proves the build healthy
 } as const
 
@@ -613,6 +613,8 @@ export interface UpdateRunState {
   log: string
   /** The commit of the staged build, while `ready`. */
   readySha?: string
+  /** Relaunch now was asked for and waits on a check, or on a newer build to finish staging. */
+  relaunchQueued?: boolean
 }
 
 /** The typed surface exposed on `window.api` by the preload bridge. */
@@ -829,7 +831,7 @@ export interface SwitchboardApi {
   runUpdate(): Promise<void>
   getUpdateRunState(): Promise<UpdateRunState>
   onUpdateRunState(cb: (state: UpdateRunState) => void): () => void
-  /** Quit, apply the staged update, and relaunch through LaunchServices. */
+  /** Check main, wait for any newer build to stage, then quit, apply it, and relaunch through LaunchServices. */
   relaunchForUpdate(): void
   /** The app has rendered in this window. */
   appMounted(): void

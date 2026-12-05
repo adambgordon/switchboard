@@ -43,12 +43,13 @@ export class UpdateChecks {
     return this.run(force)
   }
 
-  setPaused(paused: boolean): void {
+  /** `dueNow` resumes with a check on the next turn instead of a full interval later. */
+  setPaused(paused: boolean, dueNow = false): void {
     if (this.paused === paused || this.disposed) return
     this.paused = paused
     this.clearTimer()
     if (!paused) {
-      this.dueAt = Date.now() + this.intervalMs
+      this.dueAt = dueNow ? Date.now() : Date.now() + this.intervalMs
       this.wake()
     }
   }
