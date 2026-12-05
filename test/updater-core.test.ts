@@ -17,7 +17,7 @@ import {
   viaLoginShell,
   volumeRootOf
 } from '../src/main/updater-core'
-import { updateAttention } from '../src/renderer/lib/updateAttention'
+import { checksOnOpen, updateAttention } from '../src/renderer/lib/updateAttention'
 
 const here = dirname(fileURLToPath(import.meta.url)) // <repo>/test
 const repoRoot = resolve(here, '..') // <repo> — has .git + package.json name "switchboard"
@@ -181,6 +181,18 @@ describe('updateAttention', () => {
     expect(updateAttention('blocked', 'dirty', behind)).toBeNull()
     expect(updateAttention('blocked', 'off-main', behind)).toBeNull()
     expect(updateAttention('blocked', 'clone-unavailable', behind)).toBeNull()
+  })
+})
+
+describe('checksOnOpen', () => {
+  it('checks an idle or ready run when no check is running, and nothing else', () => {
+    expect(checksOnOpen('idle', false)).toBe(true)
+    expect(checksOnOpen('ready', false)).toBe(true)
+    expect(checksOnOpen('ready', true)).toBe(false)
+    expect(checksOnOpen('idle', true)).toBe(false)
+    expect(checksOnOpen('building', false)).toBe(false)
+    expect(checksOnOpen('failed', false)).toBe(false)
+    expect(checksOnOpen('blocked', false)).toBe(false)
   })
 })
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { UpdateCheck, UpdateInfo, UpdateRunReason } from '@shared/types'
+import { checksOnOpen } from '../lib/updateAttention'
 import type { Updates } from '../lib/useUpdates'
 
 // The documented manual update (README / AGENTS.md "Update Switchboard"), shown when this copy can't
@@ -115,12 +116,11 @@ export default function UpdatesSetting({ updates }: Props): ReactNode {
   const logRef = useRef<HTMLPreElement>(null)
   const updatingDots = useCyclingDots(phase === 'building' || relaunchQueued)
 
-  // Re-check when the page (re)opens, but never disturb an in-flight / finished run — a re-check only
-  // touches `checking`/`check`, so the gear/nav dot stays put (runCheck keeps the last result). A
-  // ready update is checked too, because a newer `main` builds again over it.
+  // Re-check when the page (re)opens. A re-check only touches `checking`/`check`, so the gear/nav dot
+  // stays put (runCheck keeps the last result).
   useEffect(() => {
     mounted.current = true
-    if ((phase === 'idle' || phase === 'ready') && !checking) void runCheck()
+    if (checksOnOpen(phase, checking)) void runCheck()
     return () => {
       mounted.current = false
     }

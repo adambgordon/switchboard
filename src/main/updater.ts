@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import type { CloneLocation, UpdateCheck, UpdateInfo } from '../shared/types'
 import { MAX_UPDATE_LOG_CHARS } from '../shared/updateLog'
 import { buildRunning, listSlots, readLock, removeLater } from './install-fs'
+import { remoteSha } from './remoteSha'
 import { installContext, requestRelaunch } from './selfInstall'
 import {
   backgroundBuildScript,
@@ -82,39 +83,7 @@ export function buildInfo(): UpdateInfo {
  * docs/gotchas.md).
  */
 function remoteMainSha(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const shell = process.env.SHELL || '/bin/zsh'
-    const child = spawn(shell, ['-lc', `git ls-remote ${REPO_HTTPS} ${BRANCH}`], { env: process.env })
-    let out = ''
-    let err = ''
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill()
-    }, 8000)
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (d: string) => (out += d))
-    child.stderr.on('data', (d: string) => (err += d))
-    child.on('error', (e) => {
-      clearTimeout(timer)
-      reject(e)
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      if (timedOut) {
-        reject(new Error('timeout'))
-        return
-      }
-      if (code !== 0) {
-        reject(new Error(err.trim() || `git ls-remote exited ${code ?? '?'}`))
-        return
-      }
-      const sha = out.split(/\s/)[0] // "<sha>\trefs/heads/main"
-      if (/^[0-9a-f]{7,40}$/i.test(sha)) resolve(sha)
-      else reject(new Error('no ref'))
-    })
-  })
+  return remoteSha(process.env.SHELL || '/bin/zsh', REPO_HTTPS, BRANCH, 8000)
 }
 
 export async function checkForUpdates(): Promise<UpdateCheck> {
