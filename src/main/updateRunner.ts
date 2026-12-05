@@ -20,8 +20,10 @@ export interface RunnerDeps {
   readLogTail(): Promise<string>
   /** Checks pause only while a build is in flight. `dueNow` resumes them with an immediate check. */
   pauseChecks(paused: boolean, dueNow?: boolean): void
-  /** A fresh check, whose result reaches onCheck before it resolves. */
-  checkNow(): Promise<unknown>
+  /** A check, whose result reaches onCheck before it resolves. `force` skips the cached result. */
+  check(force: boolean): Promise<unknown>
+  /** Stop checking for good. A check still in flight then reaches onCheck no more. */
+  stopChecks(): void
   /** Quit, apply READY's slot, and launch again. */
   relaunch(): void
   publish(s: UpdateRunState): void
@@ -34,6 +36,13 @@ export class UpdateRunner {
   private pid: number | null = null
   /** Relaunch now's progress: its check, then any build, then sent. It is sent at most once. */
   private relaunchStep: 'none' | 'checking' | 'waiting' | 'sent' = 'none'
+  /** Set once a quit begins. Nothing builds or relaunches after it. */
+  private quitting = false
+  /**
+   * The check commit that started the build now staged. The build fetches `main` itself, so it stages
+   * that commit or a newer one, and a later check that still reports it has nothing new.
+   */
+  private stagedFrom: string | null = null
   private lastBehindSha: string | null = null
   private lastFailedSha: string | null
   private readonly rejectedSha: string | null
@@ -70,7 +79,9 @@ export class UpdateRunner {
       const staged = this.deps.readReady()
       if (staged) this.set({ phase: 'ready', log: '', readySha: staged.sha })
     }
-    const go = shouldAutoBuild({
+    // A failed check repeats the last result it got, which can be the commit a stage already covers.
+    const covered = check.status === 'behind' && check.sha === this.stagedFrom
+    const go = !covered && shouldAutoBuild({
       check,
       building: this.inFlight,
       readySha: this.run.readySha ?? null,
@@ -124,26 +135,33 @@ export class UpdateRunner {
     this.relaunchStep = 'checking'
     this.set(this.run)
     try {
-      await this.deps.checkNow()
+      await this.deps.check(true)
     } catch {
       /* a failed check starts no build, so the relaunch goes ahead */
     }
-    if (this.relaunchStep === 'checking') this.relaunchStep = 'waiting'
+    this.relaunchStep = 'waiting'
     this.relaunchIfSettled()
   }
 
   private relaunchIfSettled(): void {
-    if (this.relaunchStep !== 'waiting' || this.inFlight) return
+    if (this.quitting || this.relaunchStep !== 'waiting' || this.inFlight) return
     this.relaunchStep = 'sent'
     this.deps.relaunch()
   }
 
   /**
-   * Stop an in-flight build. The child leads its own process group, so the whole tree goes. Only a quit
-   * kills a build, and the quit already decided whether to relaunch, so a queued relaunch is dropped.
+   * A quit has begun. It can be held for a while before it completes, and a relaunch sent or a build
+   * started meanwhile would turn the quit into a relaunch or be killed half done, so checks stop and
+   * neither happens. Relaunch now's own quit is unaffected, because its relaunch was requested before
+   * the quit began.
    */
+  beginQuit(): void {
+    this.quitting = true
+    this.deps.stopChecks()
+  }
+
+  /** Stop an in-flight build. The child leads its own process group, so the whole tree goes. */
   kill(): void {
-    this.relaunchStep = 'none'
     if (this.pid === null) return
     try {
       process.kill(-this.pid, 'SIGTERM')
@@ -175,6 +193,11 @@ export class UpdateRunner {
     } catch {
       gate = { ok: false, reason: 'clone-unavailable' }
     }
+    // A quit that began during the preflight would kill the build half done.
+    if (this.quitting) {
+      this.inFlight = false
+      return
+    }
     if (!gate.ok) {
       this.inFlight = false
       if (!restage) this.set({ phase: 'blocked', reason: gate.reason, log: '' })
@@ -202,6 +225,7 @@ export class UpdateRunner {
       // `main` may have moved while this built, so check at once rather than a full interval later.
       // Only after a stage with a known commit, because a check that finds the same commit again
       // must not start the same build again.
+      this.stagedFrom = sha
       this.deps.pauseChecks(false, readySha !== undefined)
       this.set({ phase: 'ready', log: '', readySha })
       if (ready) this.deps.removeSlotsExcept(ready.dir)

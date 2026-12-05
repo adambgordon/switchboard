@@ -427,7 +427,8 @@ const updateRunner = new UpdateRunner(
     removeSlotsExcept,
     readLogTail,
     pauseChecks: (paused, dueNow) => updateChecks.setPaused(paused, dueNow),
-    checkNow: () => updateChecks.check(true),
+    check: (force) => updateChecks.check(force),
+    stopChecks: () => updateChecks.dispose(),
     relaunch: relaunchForUpdate,
     publish: (state) => broadcast(IPC.updatesRunStateChanged, state)
   },
@@ -447,6 +448,11 @@ const updateChecks = new UpdateChecks(
 /** Stop an in-flight background build. Called at will-quit, before a staged update is applied. */
 export function killUpdateBuild(): void {
   updateRunner.kill()
+}
+
+/** Called at the start of before-quit, so a quit that is held can neither relaunch, check nor start a build. */
+export function beginUpdateQuit(): void {
+  updateRunner.beginQuit()
 }
 const onUpdateCheckWake = (): void => updateChecks.wake()
 

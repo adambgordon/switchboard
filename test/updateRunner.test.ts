@@ -18,11 +18,14 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
   const removed: string[] = []
   const published: UpdateRunState[] = []
   let gate: Gate = { ok: true }
+  let preflight: () => Promise<Gate> = async () => gate
   let staged: Ready | null = null
   let relaunches = 0
+  const forces: boolean[] = []
+  let checksStopped = 0
   let checkNow: () => Promise<unknown> = async () => {}
   const deps: RunnerDeps = {
-    preflight: async () => gate,
+    preflight: () => preflight(),
     start: () => {
       let resolve: (v: { code: number | null; signal: string | null }) => void = () => {}
       const exited = new Promise<{ code: number | null; signal: string | null }>((r) => (resolve = r))
@@ -38,7 +41,11 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
     removeSlotsExcept: (dir) => removed.push(dir),
     readLogTail: async () => 'npm ERR! build failed\n',
     pauseChecks: (p, dueNow) => paused.push(p ? 'pause' : dueNow ? 'resume now' : 'resume'),
-    checkNow: () => checkNow(),
+    check: (force) => {
+      forces.push(force)
+      return checkNow()
+    },
+    stopChecks: () => checksStopped++,
     relaunch: () => relaunches++,
     publish: (s) => published.push(s)
   }
@@ -50,8 +57,11 @@ function harness(initial: UpdateRunState = { phase: 'idle', log: '' }, opts: { r
     removed,
     published,
     setGate: (g: Gate) => (gate = g),
+    setPreflight: (fn: () => Promise<Gate>) => (preflight = fn),
     stage: (r: Ready | null) => (staged = r),
     relaunches: () => relaunches,
+    forces,
+    checksStopped: () => checksStopped,
     onCheckNow: (fn: () => Promise<unknown>) => (checkNow = fn),
     check: async (sha: string) => {
       runner.onCheck(behind(sha))
@@ -117,6 +127,29 @@ describe('UpdateRunner', () => {
     await h.builds[0].exit(0)
     expect(h.runner.state).toEqual({ phase: 'ready', log: '' })
     expect(h.paused).toEqual(['pause', 'resume'])
+  })
+
+  it('a stale check of the commit a stage started from does not rebuild, but a newer one does', async () => {
+    const h = harness()
+    await h.check(D)
+    // The build's own fetch found a newer main than the check that started it.
+    h.stage(ready(E))
+    await h.builds[0].exit(0)
+    expect(h.runner.state).toEqual({ phase: 'ready', log: '', readySha: E })
+    await h.check(D)
+    expect(h.builds).toHaveLength(1)
+    await h.check(C)
+    expect(h.builds).toHaveLength(2)
+  })
+
+  it('once a quit begins, checks stop, and neither a check nor Try again starts a build', async () => {
+    const h = harness({ phase: 'ready', log: '', readySha: C })
+    h.runner.beginQuit()
+    expect(h.checksStopped()).toBe(1)
+    await h.check(D)
+    await h.runner.retry()
+    await flush()
+    expect(h.builds).toHaveLength(0)
   })
 
   it('while ready, rebuilds only a commit newer than the staged one, and stays ready during it', async () => {
@@ -325,6 +358,7 @@ describe('UpdateRunner', () => {
       const h = harness(readyC)
       h.onCheckNow(async () => h.runner.onCheck(behind(C)))
       await h.runner.relaunchWhenCurrent()
+      expect(h.forces).toEqual([true])
       expect(h.builds).toHaveLength(0)
       expect(h.relaunches()).toBe(1)
     })
@@ -396,13 +430,16 @@ describe('UpdateRunner', () => {
 
     it('relaunches once when a build ends while the check is still answering', async () => {
       const h = harness(readyC)
+      let relaunchesDuringCheck = -1
       h.onCheckNow(async () => {
         h.runner.onCheck(behind(D))
         await flush()
         await h.builds[0].exit(30)
+        relaunchesDuringCheck = h.relaunches()
       })
       await h.runner.relaunchWhenCurrent()
       await flush()
+      expect(relaunchesDuringCheck).toBe(0)
       expect(h.relaunches()).toBe(1)
     })
 
@@ -419,24 +456,50 @@ describe('UpdateRunner', () => {
       expect(h.relaunches()).toBe(1)
     })
 
-    it('a quit while waiting drops the queued relaunch', async () => {
-      vi.spyOn(process, 'kill').mockImplementation(() => true)
+    it('a request after a quit has begun neither builds nor relaunches', async () => {
       const h = harness(readyC)
-      await h.check(D)
+      h.onCheckNow(async () => h.runner.onCheck(behind(D)))
+      h.runner.beginQuit()
       await h.runner.relaunchWhenCurrent()
-      h.runner.kill()
-      await h.builds[0].exit(null, 'SIGTERM')
+      await flush()
+      expect(h.builds).toHaveLength(0)
       expect(h.relaunches()).toBe(0)
     })
 
-    it('a quit while the check answers drops the queued relaunch', async () => {
+    it('a build that stages after a quit has begun does not relaunch', async () => {
+      const h = harness(readyC)
+      await h.check(D)
+      await h.runner.relaunchWhenCurrent()
+      h.runner.beginQuit()
+      h.stage(ready(D))
+      await h.builds[0].exit(0)
+      expect(h.relaunches()).toBe(0)
+    })
+
+    it('a check that answers after a quit has begun does not relaunch', async () => {
       const h = harness(readyC)
       let answer: () => void = () => {}
       h.onCheckNow(() => new Promise<void>((r) => (answer = r)))
       const done = h.runner.relaunchWhenCurrent()
-      h.runner.kill()
+      h.runner.beginQuit()
       answer()
       await done
+      expect(h.relaunches()).toBe(0)
+    })
+
+    it('a preflight that finishes after a quit has begun starts no build', async () => {
+      const h = harness(readyC)
+      let pass: () => void = () => {}
+      h.setPreflight(() => new Promise((r) => (pass = () => r({ ok: true }))))
+      h.onCheckNow(async () => h.runner.onCheck(behind(D)))
+      const done = h.runner.relaunchWhenCurrent()
+      await flush()
+      h.runner.beginQuit()
+      pass()
+      await done
+      await flush()
+      expect(h.builds).toHaveLength(0)
+      expect(h.runner.building).toBe(false)
       expect(h.relaunches()).toBe(0)
     })
   })
