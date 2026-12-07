@@ -5,8 +5,8 @@ export interface NotificationPreferences {
 }
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
-  needsInput: false,
-  turnFinished: false,
+  needsInput: true,
+  turnFinished: true,
   detail: 'title'
 }
 

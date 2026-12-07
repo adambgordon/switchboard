@@ -1079,6 +1079,8 @@ export function registerIpc(): void {
     const st = mgr!.resume(sessionId, cwd, agent, title, (spawned) => {
       ptyOwner.set(spawned.ptyId, e.sender.id)
     })
+    // A terminal is where banners come from, so its start is when macOS is asked for permission.
+    void desktopNotifications?.requestAccess()
     return forWindow([st], e.sender.id)[0]
   })
   ipcMain.handle(IPC.ptyStartNew, (e, cwd: string, agent: AgentKind) => {
@@ -1088,6 +1090,7 @@ export function registerIpc(): void {
     const st = mgr!.startNew(cwd, agent, (spawned) => {
       ptyOwner.set(spawned.ptyId, e.sender.id)
     })
+    void desktopNotifications?.requestAccess()
     return forWindow([st], e.sender.id)[0]
   })
   ipcMain.handle(IPC.ptyClaim, (e, ptyId: string) => transferTerminal(ptyId, e.sender.id, () => {
