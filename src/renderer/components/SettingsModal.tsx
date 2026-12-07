@@ -590,7 +590,6 @@ export default function SettingsModal({
                     label="Maximum live sessions"
                     tip={CAP_TIP}
                     caption="How many conversations can run at once before Switchboard reclaims the longest-idle one to make room."
-                    stacked
                   >
                     {({ labelId, captionId }) => (
                       <div className="sb-slider-control">

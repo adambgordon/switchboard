@@ -15,7 +15,7 @@ interface Props {
   caption?: ReactNode
   /** Dims the label; the control carries its own disabled state. */
   disabled?: boolean
-  /** A control too wide to sit beside its label (a slider, a picker) goes under it instead. */
+  /** A control too wide to sit beside its label (a picker) goes under it instead. */
   stacked?: boolean
   children: (ids: SettingIds) => ReactNode
 }

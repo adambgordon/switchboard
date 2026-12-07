@@ -776,8 +776,8 @@ body.sb-resizing .sb-pane {
 /* ---- Preferences settings (a toggle's on-state is INK, never cobalt — cobalt is liveness-only, the
    two-accent invariant) ---- */
 /* A setting is a row by default (.sb-setting-row, from SettingRow): label and caption on the left, the
-   control on the right, as in macOS System Settings. A control too wide for that (Updates, the slider,
-   the color picker) stacks instead: title → widget → description, all left-aligned, the widget at its
+   control on the right, as in macOS System Settings. A control too wide for that (Updates, the color
+   picker) stacks instead: title → widget → description, all left-aligned, the widget at its
    natural width via align-self below. */
 .sb-setting {
   display: flex;
@@ -823,8 +823,7 @@ body.sb-resizing .sb-pane {
   margin-top: 0;
   padding-bottom: var(--s4);
 }
-.sb-setting .sb-seg,
-.sb-setting .sb-slider-control {
+.sb-setting .sb-seg {
   align-self: flex-start;
 }
 /* Preferences' segmented controls run shorter than the shared pill: less padding above and below each
@@ -1320,8 +1319,7 @@ body.sb-resizing .sb-pane {
   color: var(--ink);
 }
 
-/* live-sessions cap — a compact slider, left-aligned in its setting (see `.sb-setting
-   .sb-slider-control`): slider, value, reset. Neutral INK fill + thumb only (never cobalt —
+/* live-sessions cap — a compact slider at the right of its row: slider, value, reset. Neutral INK fill + thumb only (never cobalt —
    the two-accent invariant; matches the ink toggle). */
 .sb-slider-control {
   display: flex;
@@ -1401,7 +1399,7 @@ body.sb-resizing .sb-pane {
 .sb-slider {
   -webkit-appearance: none;
   appearance: none;
-  width: 88px; /* compact — sits inline in the setting head, not a full-width row */
+  width: 88px; /* compact — sits beside the title, not across the row */
   height: 16px; /* room for the thumb; the visible 4px track is the pseudo-element below */
   background: transparent;
   cursor: pointer;
