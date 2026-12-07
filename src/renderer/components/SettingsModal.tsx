@@ -55,14 +55,10 @@ const TAB_OVERFLOW_TIP =
 const COPY_TIP =
   'Markdown preserves formatting inside broader selections; Plain text copies the text as shown. Exact component selections copy their content, and copy buttons always preserve complete formatting.'
 
-/** The two copy formats, each with the key that copies in it: ⌘C for the chosen one, ⇧⌘C for the other. */
-function copyFormats(markdownCopy: boolean) {
-  const key = (chosen: boolean) => <kbd className="sb-kbd">{chosen ? '⌘C' : '⇧⌘C'}</kbd>
-  return [
-    { value: 'markdown' as const, label: 'Markdown', hint: key(markdownCopy) },
-    { value: 'plain' as const, label: 'Plain text', hint: key(!markdownCopy) }
-  ]
-}
+const COPY_FORMATS = [
+  { value: true, label: 'Markdown' },
+  { value: false, label: 'Plain text' }
+]
 const AGENT_TIP = 'Preselects this agent when you start a new conversation with ⌘N or a folder’s pencil.'
 const LIVE_FIRST_TIP =
   'Turning this on moves live conversations above the rest. While it’s on, a conversation moves down when it stops.'
@@ -351,7 +347,7 @@ interface Props {
   onSetDotColor: (hex: string | null) => void
   /** Paint a color without persisting it, so the picker previews while it is being dragged. */
   onPreviewDotColor: (hex: string | null) => void
-  /** Set the copy format (a radio list: Markdown or Plain text). */
+  /** Set the copy format (a segmented control: Markdown or Plain text). */
   onSetMarkdownCopy: (value: boolean) => void
   /** Reopen the What's new dialog (Updates page). */
   onShowWhatsNew: () => void
@@ -637,13 +633,27 @@ export default function SettingsModal({
                       </div>
                     )}
                   </SettingRow>
-                  <SettingRow label="Copy selections as" tip={COPY_TIP}>
-                    {({ labelId }) => (
-                      <RadioList
-                        options={copyFormats(markdownCopy)}
-                        value={markdownCopy ? 'markdown' : 'plain'}
-                        onChange={(format) => onSetMarkdownCopy(format === 'markdown')}
+                  <SettingRow
+                    label="⌘C copies"
+                    labelContent={
+                      <>
+                        <kbd className="sb-kbd">⌘C</kbd> copies
+                      </>
+                    }
+                    tip={COPY_TIP}
+                    caption={
+                      <>
+                        <kbd className="sb-kbd">⇧⌘C</kbd> copies {markdownCopy ? 'plain text' : 'Markdown'} instead.
+                      </>
+                    }
+                  >
+                    {({ labelId, captionId }) => (
+                      <Segmented
+                        options={COPY_FORMATS}
+                        value={markdownCopy}
+                        onChange={onSetMarkdownCopy}
                         labelledBy={labelId}
+                        describedBy={captionId}
                       />
                     )}
                   </SettingRow>

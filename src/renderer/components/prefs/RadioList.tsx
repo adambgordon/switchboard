@@ -1,8 +1,7 @@
-import { useId, type ReactNode } from 'react'
+import { useId } from 'react'
 
 interface Props<T extends string> {
-  /** `hint` follows the label, e.g. the key that applies the choice. */
-  options: readonly { value: T; label: string; hint?: ReactNode }[]
+  options: readonly { value: T; label: string }[]
   value: T
   onChange: (value: T) => void
   labelledBy: string
@@ -46,7 +45,6 @@ export function RadioList<T extends string>({
             onChange={() => onChange(o.value)}
           />
           <span>{o.label}</span>
-          {o.hint}
         </label>
       ))}
     </fieldset>

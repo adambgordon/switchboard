@@ -904,9 +904,10 @@ body.sb-resizing .sb-pane {
 .sb-notification-status:empty {
   display: none;
 }
-/* A key cap inside a sentence (a setting's description, a What's New slide) shrinks from its full size
-   so it sits in the line. */
+/* A key cap inside a sentence (a setting's description or title, a What's New slide) shrinks from its
+   full size so it sits in the line. */
 .sb-setting-desc .sb-kbd,
+.sb-setting-title .sb-kbd,
 .sb-whatsnew-desc .sb-kbd {
   min-width: 0;
   height: 18px;
