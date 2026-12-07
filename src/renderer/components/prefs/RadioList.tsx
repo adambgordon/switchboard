@@ -6,10 +6,6 @@ interface Props<T extends string> {
   onChange: (value: T) => void
   labelledBy: string
   describedBy?: string
-  disabled?: boolean
-  /** Explains a disabled list on hover. It hangs on the group, since disabled radios pass the pointer
-   *  through to it (see `.sb-radio input:disabled`). */
-  disabledTip?: string
 }
 
 /**
@@ -21,9 +17,7 @@ export function RadioList<T extends string>({
   value,
   onChange,
   labelledBy,
-  describedBy,
-  disabled,
-  disabledTip
+  describedBy
 }: Props<T>) {
   const name = useId()
   return (
@@ -32,8 +26,6 @@ export function RadioList<T extends string>({
       role="radiogroup"
       aria-labelledby={labelledBy}
       aria-describedby={describedBy}
-      disabled={disabled}
-      data-tip={disabled ? disabledTip : undefined}
     >
       {options.map((o) => (
         <label key={o.value} className="sb-radio">

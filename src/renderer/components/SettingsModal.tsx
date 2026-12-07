@@ -13,7 +13,6 @@ import UpdatesSetting from './UpdatesSetting'
 import NotificationSettings from './NotificationSettings'
 import { SettingRow } from './prefs/SettingRow'
 import { Segmented } from './prefs/Segmented'
-import { RadioList } from './prefs/RadioList'
 import { Toggle } from './prefs/Toggle'
 import { PopupMenu, type PopupOption } from './prefs/PopupMenu'
 
@@ -533,7 +532,7 @@ export default function SettingsModal({
                 </SettingRow>
                 <SettingRow label="Sidebar" caption="Compact rows show details on hover.">
                   {({ labelId, captionId }) => (
-                    <RadioList
+                    <Segmented
                       options={RAIL_DENSITIES}
                       value={railDensity}
                       onChange={onSetRailDensity}
@@ -558,7 +557,7 @@ export default function SettingsModal({
                 </SettingRow>
                 <SettingRow label="Tab overflow" tip={TAB_OVERFLOW_TIP} disabled={!tabsEnabled}>
                   {({ labelId }) => (
-                    <RadioList
+                    <Segmented
                       options={TAB_LAYOUTS}
                       value={tabLayout}
                       onChange={onSetTabLayout}

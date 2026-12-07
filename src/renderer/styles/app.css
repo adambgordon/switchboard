@@ -871,19 +871,10 @@ body.sb-resizing .sb-pane {
 .sb-setting-row:has(.sb-copy-keys) .sb-setting-control {
   margin-top: -2px;
 }
-/* A radio list is taller than its label, so the label sits at the list's top, level with its first
-   choice, rather than centered beside it. */
-.sb-setting-row:has(.sb-radios) {
-  align-items: flex-start;
-}
-.sb-setting-row:has(.sb-radios) .sb-setting-control {
-  padding-top: 2px;
-}
 .sb-setting[aria-disabled='true'] .sb-setting-title {
   color: var(--ink-faint);
 }
-.sb-setting[aria-disabled='true'] .sb-seg,
-.sb-setting[aria-disabled='true'] .sb-radios {
+.sb-setting[aria-disabled='true'] .sb-seg {
   opacity: 0.45;
 }
 /* Dim the control as one unit, including its selected segment; keep the explanation legible. */
@@ -1709,9 +1700,6 @@ body.sb-resizing .sb-pane {
 }
 .sb-radio input:not(:checked):hover {
   box-shadow: inset 0 0 0 1px var(--ink-ghost);
-}
-.sb-radio input:disabled {
-  pointer-events: none;
 }
 .sb-radio input:checked {
   box-shadow: inset 0 0 0 4.5px var(--ink);
