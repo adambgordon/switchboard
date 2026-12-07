@@ -8,10 +8,7 @@ export interface SettingIds {
 }
 
 interface Props {
-  /** The setting's name, as text: the ⓘ's accessible name is built from it. */
   label: string
-  /** Drawn in place of `label` when the name needs markup (a key cap); it must read as the same words. */
-  labelContent?: ReactNode
   /** A longer explanation, kept behind an ⓘ as a wide tooltip. */
   tip?: string
   /** A one-line explanation under the label, for a label that is ambiguous on its own. */
@@ -28,13 +25,13 @@ interface Props {
  * on the right, the way macOS System Settings lays out a list of settings. The control is a render
  * prop so it can point its accessible name at the label and its description at the caption.
  */
-export function SettingRow({ label, labelContent, tip, caption, disabled, stacked, children }: Props) {
+export function SettingRow({ label, tip, caption, disabled, stacked, children }: Props) {
   const id = useId()
   const labelId = `${id}label`
   const captionId = caption ? `${id}caption` : undefined
   const title = (
     <div className="sb-setting-title">
-      <span id={labelId}>{labelContent ?? label}</span>
+      <span id={labelId}>{label}</span>
       {tip && <InfoTip label={label} tip={tip} />}
     </div>
   )

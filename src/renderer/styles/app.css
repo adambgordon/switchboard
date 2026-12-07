@@ -850,6 +850,27 @@ body.sb-resizing .sb-pane {
   display: flex;
   align-items: center;
 }
+/* The copy setting's keys: caps in a column as wide as the widest, each followed by what it copies. */
+.sb-copy-keys {
+  display: grid;
+  grid-template-columns: max-content auto;
+  justify-content: start;
+  align-items: center;
+  gap: 5px 8px;
+  margin-top: 6px;
+}
+.sb-copy-keys .sb-kbd {
+  justify-self: start;
+}
+/* A setting whose caption runs several lines keeps its control level with the title, not centered
+   beside the whole block. */
+.sb-setting-row:has(.sb-copy-keys) {
+  align-items: flex-start;
+}
+/* The pop-up is a little taller than the title line; lifted so their centers meet. */
+.sb-setting-row:has(.sb-copy-keys) .sb-setting-control {
+  margin-top: -2px;
+}
 /* A radio list is taller than its label, so the label sits at the list's top, level with its first
    choice, rather than centered beside it. */
 .sb-setting-row:has(.sb-radios) {
@@ -904,10 +925,9 @@ body.sb-resizing .sb-pane {
 .sb-notification-status:empty {
   display: none;
 }
-/* A key cap inside a sentence (a setting's description or title, a What's New slide) shrinks from its
-   full size so it sits in the line. */
+/* A key cap inside a sentence (a setting's description, a What's New slide) shrinks from its full size
+   so it sits in the line. */
 .sb-setting-desc .sb-kbd,
-.sb-setting-title .sb-kbd,
 .sb-whatsnew-desc .sb-kbd {
   min-width: 0;
   height: 18px;

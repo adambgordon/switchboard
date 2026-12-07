@@ -634,16 +634,20 @@ export default function SettingsModal({
                     )}
                   </SettingRow>
                   <SettingRow
-                    label="⌘C copies"
-                    labelContent={
-                      <>
-                        <kbd className="sb-kbd">⌘C</kbd> copies
-                      </>
-                    }
+                    label="Default copy behavior"
                     tip={COPY_TIP}
                     caption={
                       <>
-                        <kbd className="sb-kbd">⇧⌘C</kbd> copies {markdownCopy ? 'plain text' : 'Markdown'} instead.
+                        <div>Choose what a selection in the Formatted view copies to the clipboard.{' '}</div>
+                        {/* The two keys in one column, so both lines' text starts at the same place. The
+                            spaces around each line's words collapse on screen but keep the key and its
+                            words apart in the description a screen reader reads. */}
+                        <div className="sb-copy-keys">
+                          <kbd className="sb-kbd">⌘C</kbd>
+                          <span>{` copies ${markdownCopy ? 'Markdown' : 'plain text'} `}</span>
+                          <kbd className="sb-kbd">⇧⌘C</kbd>
+                          <span>{` copies ${markdownCopy ? 'plain text' : 'Markdown'} `}</span>
+                        </div>
                       </>
                     }
                   >
