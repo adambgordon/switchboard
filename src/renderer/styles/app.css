@@ -840,22 +840,44 @@ body.sb-resizing .sb-pane {
   font-weight: 600;
   color: var(--ink);
 }
+/* A row is a grid: the title's line is the first track, at least as tall as the tallest control (the
+   30px segmented control), with the caption below it. Title and control both center in that track, so
+   a control sits level with its title whether or not anything runs below, and every caption starts the
+   same distance under its title. A radio list instead spans the caption too, top-aligned, with its
+   first 16px choice centered in the title's track. */
 .sb-setting-row {
-  flex-direction: row;
+  --setting-line: 30px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(var(--setting-line), auto);
   align-items: center;
-  justify-content: space-between;
-  gap: var(--s5);
+  column-gap: var(--s5);
+  row-gap: 0;
 }
-.sb-setting-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.sb-setting-row > .sb-setting-title {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.sb-setting-row > .sb-setting-desc {
+  grid-area: 2 / 1;
   min-width: 0;
 }
 .sb-setting-control {
-  flex-shrink: 0;
+  grid-area: 1 / 2;
+  justify-self: end;
   display: flex;
   align-items: center;
+}
+.sb-setting-control:has(> .sb-radios) {
+  grid-row: 1 / span 2;
+  align-self: start;
+  margin-top: calc((var(--setting-line) - 16px) / 2);
+}
+.sb-setting-control > .sb-radios {
+  margin: 0;
+}
+.sb-setting-control > .sb-radios .sb-radio {
+  line-height: 16px;
 }
 /* The copy setting's keys: caps in a column as wide as the widest, each followed by what it copies. */
 .sb-copy-keys {
@@ -868,15 +890,6 @@ body.sb-resizing .sb-pane {
 }
 .sb-copy-keys .sb-kbd {
   justify-self: start;
-}
-/* A setting whose caption runs several lines keeps its control level with the title, not centered
-   beside the whole block. */
-.sb-setting-row:has(.sb-copy-keys) {
-  align-items: flex-start;
-}
-/* The pop-up is a little taller than the title line; lifted so their centers meet. */
-.sb-setting-row:has(.sb-copy-keys) .sb-setting-control {
-  margin-top: -2px;
 }
 .sb-setting[aria-disabled='true'] .sb-setting-title {
   color: var(--ink-faint);

@@ -51,12 +51,12 @@ export function SettingRow({ label, tip, caption, disabled, stacked, children }:
       </div>
     )
   }
+  // Title, caption and control are all cells of one grid (see `.sb-setting-row`), so the control can
+  // center on the title's line whatever runs below it.
   return (
     <div className={className} aria-disabled={disabled || undefined}>
-      <div className="sb-setting-text">
-        {title}
-        {description}
-      </div>
+      {title}
+      {description}
       <div className="sb-setting-control">{control}</div>
     </div>
   )
