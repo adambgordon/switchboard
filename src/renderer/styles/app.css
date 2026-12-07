@@ -1721,22 +1721,22 @@ body.sb-resizing .sb-pane {
   flex-direction: column;
   gap: var(--s2);
 }
-/* The example banner, drawn to a macOS banner's proportions: a 32px icon tile centered against the
-   whole text block, 13px lines on a 16px pitch (bold title, regular body), the time at the title line's
-   right, and 12px of padding above and below the taller of icon and text, 13px at the sides. Set in the system face, as
-   macOS draws it. The corner radius is the banner's own, larger than any card in the app. Those are a
-   real banner's sizes; the example is drawn at 90% of them, scaled as one so its proportions hold. */
+/* The example banner, drawn to a macOS banner's proportions at 90% of its size, in whole pixels so
+   hairlines stay crisp at every zoom: a 28px icon tile centered against the whole text block, 12px
+   lines on a 14px pitch (bold title, regular body), the time at the title line's right, and 11px of
+   padding above and below the taller of icon and text, 12px at the sides. Set in the system face, as
+   macOS draws it. The corner radius is the banner's own, larger than any card in the app. The tile and
+   the line pitch are both even, so the tile's offset inside the text block is whole for any line count. */
 .sb-banner {
   flex: none;
-  zoom: 0.9;
-  width: 344px;
+  width: 310px;
   display: flex;
   align-items: center;
-  gap: 13px;
-  padding: 12px 13px;
+  gap: 12px;
+  padding: 11px 12px;
   font-family: var(--font-keys);
   background: var(--paper-raised);
-  border-radius: 18px;
+  border-radius: 16px;
   box-shadow:
     0 0 0 1px rgba(var(--shadow-color), 0.07),
     0 1px 3px rgba(var(--shadow-color), 0.06),
@@ -1764,17 +1764,17 @@ body.sb-resizing .sb-pane {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 7.5px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6.5px;
   background: #ffffff;
   box-shadow:
     0 0 0 0.5px rgba(0, 0, 0, 0.14),
     0 0.5px 1.5px rgba(0, 0, 0, 0.1);
 }
 .sb-banner-icon-dot {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #1f5ae6;
   box-shadow: 0 0 0 3px rgba(31, 90, 230, 0.22);
@@ -1784,8 +1784,8 @@ body.sb-resizing .sb-pane {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  font-size: var(--text-base);
-  line-height: 16px;
+  font-size: 12px;
+  line-height: 14px;
   color: var(--ink);
 }
 .sb-banner-head {
@@ -1803,7 +1803,10 @@ body.sb-resizing .sb-pane {
 }
 .sb-banner-time {
   flex: none;
-  font-size: var(--text-xs);
+  font-size: 10.5px;
+  /* A line box no taller than the type, so aligning its smaller baseline with the title's can't push
+     the head row past one 14px line. */
+  line-height: 1;
   color: var(--ink-faint);
 }
 .sb-banner-body {
