@@ -55,9 +55,9 @@ const TAB_OVERFLOW_TIP =
 const COPY_TIP =
   'Markdown preserves formatting inside broader selections; Plain text copies the text as shown. Exact component selections copy their content, and copy buttons always preserve complete formatting.'
 
-const COPY_FORMATS = [
-  { value: true, label: 'Markdown' },
-  { value: false, label: 'Plain text' }
+const COPY_FORMATS: PopupOption<'markdown' | 'plain'>[] = [
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'plain', label: 'Plain text' }
 ]
 const AGENT_TIP = 'Preselects this agent when you start a new conversation with ⌘N or a folder’s pencil.'
 const LIVE_FIRST_TIP =
@@ -347,7 +347,7 @@ interface Props {
   onSetDotColor: (hex: string | null) => void
   /** Paint a color without persisting it, so the picker previews while it is being dragged. */
   onPreviewDotColor: (hex: string | null) => void
-  /** Set the copy format (a segmented control: Markdown or Plain text). */
+  /** Set the copy format (a pop-up menu: Markdown or Plain text). */
   onSetMarkdownCopy: (value: boolean) => void
   /** Reopen the What's new dialog (Updates page). */
   onShowWhatsNew: () => void
@@ -648,10 +648,10 @@ export default function SettingsModal({
                     }
                   >
                     {({ labelId, captionId }) => (
-                      <Segmented
+                      <PopupMenu
                         options={COPY_FORMATS}
-                        value={markdownCopy}
-                        onChange={onSetMarkdownCopy}
+                        value={markdownCopy ? 'markdown' : 'plain'}
+                        onChange={(format) => onSetMarkdownCopy(format === 'markdown')}
                         labelledBy={labelId}
                         describedBy={captionId}
                       />
