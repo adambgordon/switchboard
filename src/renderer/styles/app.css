@@ -333,7 +333,7 @@ body.sb-resizing .sb-pane {
 /* Attention dot — a small NEUTRAL ink dot marking "the app isn't up to date" (update available, or
    downloaded-but-not-relaunched). Neutral by design: the two-accent invariant reserves cobalt for
    "alive" and red for "destructive", and the Updates surface stays grayscale. Shown on the title-bar
-   gear and the Application nav row. */
+   gear and the Updates nav row. */
 .sb-attn-dot {
   position: absolute;
   width: 6px;
@@ -659,7 +659,7 @@ body.sb-resizing .sb-pane {
   overflow-y: auto;
 }
 .sb-settings-nav-item {
-  position: relative; /* anchors the Application row's attention dot (.sb-attn-dot-nav) */
+  position: relative; /* anchors the Updates row's attention dot (.sb-attn-dot-nav) */
   display: flex;
   align-items: center;
   gap: 9px;
@@ -682,6 +682,13 @@ body.sb-resizing .sb-pane {
 .sb-settings-nav-item.active:hover {
   color: var(--row-selected-ink);
   background: var(--row-selected);
+}
+/* Sets the reference pages apart from the settings pages: the same hairline as the nav's own edge. */
+.sb-settings-nav-sep {
+  flex-shrink: 0;
+  height: 0;
+  margin: 6px 10px;
+  border-top: 1px solid var(--rule);
 }
 /* The attention dot is drawn in --ink, which the inverted fill would swallow. */
 .sb-settings-nav-item.active .sb-attn-dot-nav {
@@ -766,11 +773,12 @@ body.sb-resizing .sb-pane {
   justify-content: center;
 }
 
-/* ---- App page: the default-folder setting (toggle on-state is INK, never cobalt — cobalt is
-   liveness-only, the two-accent invariant) ---- */
-/* Each setting stacks vertically: title → widget → description, all left-aligned. The title and
-   description span the full dialog width (wrapping only at its right edge); the inline widgets
-   (segmented control, slider) sit at their natural width, left-aligned via align-self below. */
+/* ---- Preferences settings (a toggle's on-state is INK, never cobalt — cobalt is liveness-only, the
+   two-accent invariant) ---- */
+/* A setting is a row by default (.sb-setting-row, from SettingRow): label and caption on the left, the
+   control on the right, as in macOS System Settings. A control too wide for that (Updates, the color
+   picker) stacks instead: title → widget → description, all left-aligned, the widget at its
+   natural width via align-self below. */
 .sb-setting {
   display: flex;
   flex-direction: column;
@@ -784,17 +792,23 @@ body.sb-resizing .sb-pane {
    + pad. */
 .sb-page-appearance .sb-modal-group,
 .sb-page-application .sb-modal-group,
-.sb-page-beta .sb-modal-group {
+.sb-page-notifications .sb-modal-group,
+.sb-page-beta .sb-modal-group,
+.sb-page-updates .sb-modal-group {
   margin-top: 0;
 }
 .sb-page-appearance .sb-modal-group:first-child .sb-setting:first-child,
 .sb-page-application .sb-modal-group:first-child .sb-setting:first-child,
-.sb-page-beta .sb-modal-group:first-child .sb-setting:first-child {
+.sb-page-notifications .sb-modal-group:first-child .sb-setting:first-child,
+.sb-page-beta .sb-modal-group:first-child .sb-setting:first-child,
+.sb-page-updates .sb-modal-group:first-child .sb-setting:first-child {
   padding-top: 0;
 }
 .sb-page-appearance .sb-modal-group:last-child .sb-setting:last-child,
 .sb-page-application .sb-modal-group:last-child .sb-setting:last-child,
-.sb-page-beta .sb-modal-group:last-child .sb-setting:last-child {
+.sb-page-notifications .sb-modal-group:last-child .sb-setting:last-child,
+.sb-page-beta .sb-modal-group:last-child .sb-setting:last-child,
+.sb-page-updates .sb-modal-group:last-child .sb-setting:last-child {
   padding-bottom: 0;
   border-bottom: none;
 }
@@ -809,19 +823,77 @@ body.sb-resizing .sb-pane {
   margin-top: 0;
   padding-bottom: var(--s4);
 }
-.sb-setting .sb-seg,
-.sb-setting .sb-slider-control {
+.sb-setting .sb-seg {
   align-self: flex-start;
 }
+/* Preferences' segmented controls run shorter than the shared pill: less padding above and below each
+   segment on a fixed line, for a whole-pixel 30px control. The group's padding is untouched, so the
+   selected segment's inset stays the same on all four sides. */
+.sb-settings-page .sb-seg-btn {
+  padding-block: 3px;
+  line-height: 16px;
+}
 .sb-setting-title {
+  /* The FAQ question's size and weight (.sb-faq-q). */
   font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
-.sb-setting[aria-disabled='true'] > .sb-setting-title {
+/* A row is a grid: the title's line is the first track, at least as tall as the tallest control (the
+   30px segmented control), with the caption below it. Title and control both center in that track, so
+   a control sits level with its title whether or not anything runs below, and every caption starts the
+   same distance under its title. A radio list instead spans the caption too, top-aligned, with its
+   first 16px choice centered in the title's track. */
+.sb-setting-row {
+  --setting-line: 30px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(var(--setting-line), auto);
+  align-items: center;
+  column-gap: var(--s5);
+  row-gap: 0;
+}
+.sb-setting-row > .sb-setting-title {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.sb-setting-row > .sb-setting-desc {
+  grid-area: 2 / 1;
+  min-width: 0;
+}
+.sb-setting-control {
+  grid-area: 1 / 2;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+}
+.sb-setting-control:has(> .sb-radios) {
+  grid-row: 1 / span 2;
+  align-self: start;
+  margin-top: calc((var(--setting-line) - 16px) / 2);
+}
+.sb-setting-control > .sb-radios {
+  margin: 0;
+}
+.sb-setting-control > .sb-radios .sb-radio {
+  line-height: 16px;
+}
+/* The copy setting's keys: caps in a column as wide as the widest, each followed by what it copies. */
+.sb-copy-keys {
+  display: grid;
+  grid-template-columns: max-content auto;
+  justify-content: start;
+  align-items: center;
+  gap: 5px 8px;
+  margin-top: 6px;
+}
+.sb-copy-keys .sb-kbd {
+  justify-self: start;
+}
+.sb-setting[aria-disabled='true'] .sb-setting-title {
   color: var(--ink-faint);
 }
-.sb-setting[aria-disabled='true'] > .sb-seg {
+.sb-setting[aria-disabled='true'] .sb-seg {
   opacity: 0.45;
 }
 /* Dim the control as one unit, including its selected segment; keep the explanation legible. */
@@ -853,45 +925,12 @@ body.sb-resizing .sb-pane {
   flex-shrink: 0;
   color: var(--ink-faint);
 }
-.sb-notification-row,
 .sb-notification-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--s2);
-}
-.sb-notification-row {
-  justify-content: space-between;
-}
-.sb-notification-row,
-.sb-notification-label {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--ink);
-}
-.sb-notification-label {
-  margin-top: var(--s2);
-}
-.sb-notification-choices {
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-.sb-notification-choices .sb-seg-btn {
-  position: relative;
-  cursor: pointer;
-}
-.sb-notification-choices input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: inherit;
-}
-.sb-notification-choices .sb-seg-btn:has(input:focus-visible) {
-  outline: 2px solid var(--ink);
-  outline-offset: 1px;
 }
 .sb-notification-status:empty {
   display: none;
@@ -926,11 +965,6 @@ body.sb-resizing .sb-pane {
 .sb-setting-btn:disabled {
   color: var(--ink-faint);
   cursor: default;
-}
-
-/* A lone button in a setting sits at its natural width, like the segmented controls. */
-.sb-setting-btn-start {
-  align-self: flex-start;
 }
 
 /* --- What's new (WhatsNewModal.tsx): one slide per feature, Back / dots / Next below --- */
@@ -1285,8 +1319,7 @@ body.sb-resizing .sb-pane {
   color: var(--ink);
 }
 
-/* live-sessions cap — a compact slider, left-aligned in its setting (see `.sb-setting
-   .sb-slider-control`): slider, value, reset. Neutral INK fill + thumb only (never cobalt —
+/* live-sessions cap — a compact slider at the right of its row: slider, value, reset. Neutral INK fill + thumb only (never cobalt —
    the two-accent invariant; matches the ink toggle). */
 .sb-slider-control {
   display: flex;
@@ -1366,7 +1399,7 @@ body.sb-resizing .sb-pane {
 .sb-slider {
   -webkit-appearance: none;
   appearance: none;
-  width: 88px; /* compact — sits inline in the setting head, not a full-width row */
+  width: 88px; /* compact — sits beside the title, not across the row */
   height: 16px; /* room for the thumb; the visible 4px track is the pseudo-element below */
   background: transparent;
   cursor: pointer;
@@ -1508,4 +1541,296 @@ body.sb-resizing .sb-pane {
   height: 0;
   margin: 4px 6px;
   border-top: 1px solid var(--rule);
+}
+
+/* ---- Preferences controls (components/prefs/) — all neutral: ink, paper and rule, never cobalt ---- */
+
+/* Hidden from sight, kept for assistive technology (an ⓘ's explanation). */
+.sb-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Toggle: a gray track with a hairline when off, an ink track when on. The knob is the page's own
+   paper when on, so it reads as a hole in the ink; in dark the off knob is lifted to a mid gray, since
+   the page's paper would vanish into the dark track. */
+.sb-toggle {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 16px;
+  padding: 0;
+  border-radius: var(--r-pill);
+  background: var(--paper-active);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.sb-toggle:not(:disabled):hover {
+  box-shadow: inset 0 0 0 1px var(--ink-ghost);
+}
+.sb-toggle[aria-checked='true'],
+.sb-toggle[aria-checked='true']:not(:disabled):hover {
+  background: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.sb-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sb-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--paper-raised);
+  box-shadow: 0 1px 2px rgba(var(--shadow-color), 0.25);
+  transition:
+    transform var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+:root[data-theme='dark'] .sb-toggle-knob {
+  background: var(--ink-faint);
+}
+.sb-toggle[aria-checked='true'] .sb-toggle-knob,
+:root[data-theme='dark'] .sb-toggle[aria-checked='true'] .sb-toggle-knob {
+  transform: translateX(12px);
+  background: var(--paper-pane);
+}
+
+/* Pop-up menu: a settings button showing the current choice, over a list drawn as a context menu. */
+.sb-popup-wrap {
+  display: inline-flex;
+}
+.sb-popup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 148px;
+  padding: 4px 8px 4px 9px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--btn);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.sb-popup:not(:disabled):hover,
+.sb-popup[aria-expanded='true'] {
+  background: var(--btn-hover);
+  border-color: var(--ink-ghost);
+}
+.sb-popup-value {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+}
+.sb-popup-chevron {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+}
+/* Locked (fewer than two agents installed): the forced choice stays legible, the chevron fades, and the
+   pointer passes through to the wrapper so its explanation shows. */
+.sb-popup:disabled {
+  pointer-events: none;
+  color: var(--ink-soft);
+}
+.sb-popup:disabled .sb-popup-chevron {
+  opacity: 0.4;
+}
+/* The mark for a choice without an agent: a faint ring in the logos' box, so every label starts in the
+   same place. */
+.sb-popup-icon-none {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+}
+.sb-popup-menu {
+  cursor: default;
+  user-select: none;
+}
+.sb-popup-menu:focus-visible {
+  outline: none;
+}
+/* The pointer and the arrow keys share one highlight, so it is drawn from the active item alone. */
+.sb-popup-option:hover {
+  background: none;
+  color: var(--ink-soft);
+}
+.sb-popup-option.active {
+  background: var(--raised-hover);
+  color: var(--ink);
+}
+.sb-popup-label {
+  flex: 1;
+  white-space: nowrap;
+}
+.sb-popup-check {
+  display: inline-flex;
+  width: 13px;
+  margin-left: 14px;
+  color: var(--ink);
+}
+
+/* Radio list: native radios, drawn as an ink disc with the paper showing through at its center. */
+.sb-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  margin: 2px 0;
+  padding: 0;
+  border: 0;
+}
+.sb-radio {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  cursor: default;
+  user-select: none;
+}
+.sb-radio input {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border-radius: 50%;
+  background: var(--paper-raised);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  -webkit-appearance: none;
+  appearance: none;
+  transition: box-shadow var(--dur-fast) var(--ease);
+}
+.sb-radio input:not(:checked):hover {
+  box-shadow: inset 0 0 0 1px var(--ink-ghost);
+}
+.sb-radio input:checked {
+  box-shadow: inset 0 0 0 4.5px var(--ink);
+}
+.sb-radio input:focus-visible {
+  border-radius: 50%;
+}
+
+/* Banner detail: the choices on the left, the example banner they produce on the right. On a page too
+   narrow for both (a small window zoomed in), the banner drops below the choices rather than squeezing
+   them: the choices keep room for their longest label. */
+.sb-banner-setting {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s5);
+}
+.sb-banner-choice {
+  flex: 1 0 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+/* The example banner, drawn to a macOS banner's proportions at 90% of its size, in whole pixels so
+   hairlines stay crisp at every zoom: a 28px icon tile centered against the whole text block, 12px
+   lines on a 14px pitch (bold title, regular body), the time at the title line's right, and 11px of
+   padding above and below the taller of icon and text, 12px at the sides. Set in the system face, as
+   macOS draws it. The corner radius is the banner's own, larger than any card in the app. The tile and
+   the line pitch are both even, so the tile's offset inside the text block is whole for any line count. */
+.sb-banner {
+  flex: none;
+  width: 310px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  font-family: var(--font-keys);
+  background: var(--paper-raised);
+  border-radius: 16px;
+  box-shadow:
+    0 0 0 1px rgba(var(--shadow-color), 0.07),
+    0 1px 3px rgba(var(--shadow-color), 0.06),
+    0 6px 18px rgba(var(--shadow-color), 0.08);
+  cursor: default;
+  user-select: none;
+}
+/* A dark banner is a mid gray lifted well off the page, with a lighter edge, a deeper shadow, light text
+   and a lighter timestamp. */
+:root[data-theme='dark'] .sb-banner {
+  background: var(--paper-active);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 1px 3px rgba(var(--shadow-color), 0.35),
+    0 6px 18px rgba(var(--shadow-color), 0.4);
+}
+:root[data-theme='dark'] .sb-banner-time {
+  color: var(--ink-soft);
+}
+/* The app icon in miniature: a white rounded tile with a faint edge around the cobalt brand mark,
+   centered. Real banners show the notification sender's icon, which is fixed when it is packaged, so
+   the tile ignores both the theme and the App icon setting: fixed colors, the light theme's cobalt. */
+.sb-banner-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6.5px;
+  background: #ffffff;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.14),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.1);
+}
+.sb-banner-icon-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #1f5ae6;
+  box-shadow: 0 0 0 3px rgba(31, 90, 230, 0.22);
+}
+.sb-banner-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  line-height: 14px;
+  color: var(--ink);
+}
+.sb-banner-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+}
+.sb-banner-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sb-banner-time {
+  flex: none;
+  font-size: 10.5px;
+  /* A line box no taller than the type, so aligning its smaller baseline with the title's can't push
+     the head row past one 14px line. */
+  line-height: 1;
+  color: var(--ink-faint);
+}
+.sb-banner-body {
+  overflow-wrap: anywhere;
 }

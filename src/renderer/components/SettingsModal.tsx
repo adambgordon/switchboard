@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { AppWindow, Close, Flask, Help, Info, Keyboard, Palette, Reset, Warning } from './icons'
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { AppWindow, ArrowDownCircle, Bell, Close, DashedCircle, Flask, Help, Keyboard, Palette, Reset, Warning } from './icons'
 import { DOT_COLOR_COMMIT_MS, DOT_COLOR_PLACEHOLDER, shouldCommit } from '../lib/dotColor'
 import { SLIDER_STEPS, positionForValue, valueForPosition } from '../lib/maxLiveScale'
 import { AGENTS, type AgentKind } from '@shared/types'
@@ -11,6 +11,10 @@ import { useSyncedAnimation } from '../lib/useSyncedAnimation'
 import AgentLogo from './AgentLogo'
 import UpdatesSetting from './UpdatesSetting'
 import NotificationSettings from './NotificationSettings'
+import { SettingRow } from './prefs/SettingRow'
+import { Segmented } from './prefs/Segmented'
+import { Toggle } from './prefs/Toggle'
+import { PopupMenu, type PopupOption } from './prefs/PopupMenu'
 
 const THEME_MODES: { value: ThemeMode; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -23,19 +27,70 @@ const RAIL_DENSITIES: { value: RailDensity; label: string }[] = [
   { value: 'spacious', label: 'Spacious' }
 ]
 
+const ICON_VARIANTS = [
+  { value: false, label: 'Light' },
+  { value: true, label: 'Dark' }
+]
+
+const TAB_LAYOUTS: { value: TabLayout; label: string }[] = [
+  { value: 'wrap', label: 'Wrap' },
+  { value: 'scroll', label: 'Scroll' }
+]
+
+const AGENT_OPTIONS: PopupOption<'none' | AgentKind>[] = [
+  { value: 'none', label: 'No default', icon: <DashedCircle size={13} strokeWidth={1.3} className="sb-popup-icon-none" /> },
+  ...(['claude', 'codex'] as AgentKind[]).map((a) => ({
+    value: a,
+    label: AGENTS[a].label,
+    icon: <AgentLogo agent={a} size={13} decorative />
+  }))
+]
+
+// The longer explanations, each behind its setting's ⓘ.
+const TABS_TIP =
+  'Keep several conversations open at once in a tab strip, split the view into two panes, and open conversations in their own windows. Clicking a conversation previews it in a replaceable tab; double-clicking, resuming or typing in it keeps that tab. Turn this off to show one conversation at a time.'
+const TAB_OVERFLOW_TIP =
+  'When tabs don’t fit on one row, wrap them onto more rows or scroll the strip sideways.'
+const COPY_TIP =
+  'Markdown preserves formatting inside broader selections; Plain text copies the text as shown. Exact component selections copy their content, and copy buttons copy their complete content in the chosen format.'
+
+const COPY_FORMATS: PopupOption<'markdown' | 'plain'>[] = [
+  { value: 'markdown', label: 'Markdown' },
+  { value: 'plain', label: 'Plain text' }
+]
+const AGENT_TIP = 'Preselects this agent when you start a new conversation with ⌘N or a folder’s pencil.'
+const LIVE_FIRST_TIP =
+  'Turning this on moves live conversations above the rest. While it’s on, a conversation moves down when it stops.'
+const DOT_COLOR_TIP =
+  'Recolors the liveness dot in every state; other cobalt marks are unchanged. Adjusted as needed to stay legible in both themes — the samples show the result.'
+
 // The info-tooltip copy for the live-sessions cap — mirrors the capacity modal, plus the
 // raise-it-at-your-own-risk note the modal omits. Shown via a wide (wrapping) tooltip.
 const CAP_TIP =
   "Each live session is a real agent process with its own terminal. At the limit, starting another reclaims whichever session has been idle longest — sessions still working are never stopped, and you're never blocked from starting a new one. Raising the limit means a higher cap on resource consumption: more memory, CPU, and GPU per live terminal. This is intended to prevent agent processes from overwhelming your machine. Increase at your own risk."
 
-type Page = 'appearance' | 'application' | 'beta' | 'shortcuts' | 'faq'
+type Page = 'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq'
 
-const NAV: { page: Page; label: string; Icon: (p: { size?: number }) => ReactNode }[] = [
-  { page: 'appearance', label: 'Appearance', Icon: Palette },
-  { page: 'application', label: 'Application', Icon: AppWindow },
-  { page: 'beta', label: 'Beta Features', Icon: Flask },
-  { page: 'shortcuts', label: 'Keyboard Shortcuts', Icon: Keyboard },
-  { page: 'faq', label: 'FAQ', Icon: Help }
+interface NavItem {
+  page: Page
+  label: string
+  Icon: (p: { size?: number }) => ReactNode
+}
+
+// Three sections under hairlines, each alphabetical: the settings pages, the reference pages, then
+// Beta Features on its own. The `application` page is labeled General.
+const NAV: NavItem[][] = [
+  [
+    { page: 'appearance', label: 'Appearance', Icon: Palette },
+    { page: 'application', label: 'General', Icon: AppWindow },
+    { page: 'notifications', label: 'Notifications', Icon: Bell },
+    { page: 'updates', label: 'Updates', Icon: ArrowDownCircle }
+  ],
+  [
+    { page: 'faq', label: 'FAQ', Icon: Help },
+    { page: 'shortcuts', label: 'Keyboard Shortcuts', Icon: Keyboard }
+  ],
+  [{ page: 'beta', label: 'Beta Features', Icon: Flask }]
 ]
 
 interface Shortcut {
@@ -239,7 +294,7 @@ interface Props {
   page: Page | null
   onChangePage: (p: Page) => void
   onClose: () => void
-  /** The shared self-update state (App-owned). Feeds the Updates control and the Application-nav dot. */
+  /** The shared self-update state (App-owned). Feeds the Updates control and the Updates-nav dot. */
   updates: Updates
   // --- App page: appearance ---
   /** The current theme mode (system / light / dark). */
@@ -251,12 +306,12 @@ interface Props {
   onSetRailDensity: (density: RailDensity) => void
   /** Whether a conversation moves down when it stops (Beta Features). */
   liveFirst: boolean
-  /** Set it (an On / Off segmented control, like Tabs and split view). Turning it on also moves the
-   *  live conversations above the rest. */
+  /** Set it (a toggle, like Tabs and split view). Turning it on also moves the live conversations
+   *  above the rest. */
   onSetLiveFirst: (value: boolean) => void
   /** Whether the macOS dock icon uses the dark variant (independent of the theme). */
   darkIcon: boolean
-  /** Toggle the dark dock icon (a Light / Dark segmented control). */
+  /** Set the dark dock icon (a Light / Dark segmented control). */
   onSetDarkIcon: (value: boolean) => void
   // --- App page: default agent for new conversations ---
   /** The default-agent choice: 'none' (no default) or the agent a new conversation preselects. With
@@ -264,7 +319,7 @@ interface Props {
   defaultAgentChoice: 'none' | AgentKind
   /** True when <2 agents are launchable — the control renders selected-but-disabled (no choice). */
   defaultAgentDisabled: boolean
-  /** Set the default-agent choice (a tri-state segmented control, like Theme — no on/off toggle). */
+  /** Set the default-agent choice (a pop-up menu of No default and the two agents). */
   onSetDefaultAgentChoice: (value: 'none' | AgentKind) => void
   // --- App page: live-session cap ---
   /** Current max live sessions (the LRU cap). */
@@ -292,21 +347,23 @@ interface Props {
   onSetDotColor: (hex: string | null) => void
   /** Paint a color without persisting it, so the picker previews while it is being dragged. */
   onPreviewDotColor: (hex: string | null) => void
-  /** Toggle the Markdown-copy behavior (an On / Off segmented control, like Theme). */
+  /** Set the copy format (a pop-up menu: Markdown or Plain text). */
   onSetMarkdownCopy: (value: boolean) => void
-  /** Reopen the What's new dialog (Application page). */
+  /** Reopen the What's new dialog (Updates page). */
   onShowWhatsNew: () => void
 }
 
 /**
- * The Preferences modal — a left nav (Appearance / Application / Beta Features / Shortcuts / FAQ)
- * over the shared
- * scrim+card. Appearance holds theme, dock icon, sidebar density and the tabs / split / windows setting
- * with its tab layout; Application holds Updates (first), What's new, the live-session cap, and the
- * new-conversation default agent; Beta Features holds moving stopped conversations down and the
- * liveness dot color;
- * Shortcuts / FAQ are reference. Open it to a specific page via
- * `page` (⌘, / title-bar gear → appearance; ⌘? / footer ? → shortcuts). Esc / scrim / ✕ close — Esc is
+ * The Preferences modal — a left nav over the shared scrim+card, in three alphabetical sections split
+ * by hairlines: the settings pages (Appearance / General / Notifications / Updates), the reference pages
+ * (FAQ / Keyboard Shortcuts), then Beta Features on its own. The page id `application` is labeled
+ * General. Appearance holds the app theme, dock icon, sidebar density and the tabs / split / windows
+ * setting with its tab overflow; General holds the live-session cap, Markdown copy and the new-conversation default agent; Beta Features holds
+ * moving stopped conversations down and the liveness dot color; Notifications holds the banner choices;
+ * Updates holds the update check and What's new. Settings are rows (see `SettingRow`): label on the
+ * left, control on the right, longer explanations behind an ⓘ. Open it to a specific page via `page`
+ * (⌘, / title-bar gear → appearance, or updates while an update needs attention; ⌘? / footer ? →
+ * shortcuts). Esc / scrim / ✕ close — Esc is
  * handled by App's global key handler, which also makes the rest of the keyboard inert while open.
  */
 export default function SettingsModal({
@@ -344,10 +401,10 @@ export default function SettingsModal({
 }: Props) {
   const panelRef = useRef<HTMLDivElement>(null)
 
-  // When the Default-agent control is locked (only one — or no — agent installed), explain why on
-  // hover. The label hangs on the group div, not the buttons, because disabled buttons get
-  // `pointer-events: none` so the hover passes through to the group (native disabled buttons swallow
-  // mouse events outright, which would otherwise leave the tooltip dead over them).
+  // When the Default-agent menu is locked (only one — or no — agent installed), explain why on hover.
+  // The label hangs on the menu's wrapper, not its button: the disabled button gets
+  // `pointer-events: none` so the hover passes through (a native disabled button swallows mouse
+  // events outright, which would otherwise leave the tooltip dead over it).
   const lockedAgentTip = !defaultAgentDisabled
     ? undefined
     : defaultAgentChoice === 'none'
@@ -440,358 +497,224 @@ export default function SettingsModal({
         </div>
         <div className="sb-settings-body">
           <nav className="sb-settings-nav">
-            {NAV.map(({ page: p, label, Icon }) => (
-              <button
-                key={p}
-                className={`sb-settings-nav-item${page === p ? ' active' : ''}`}
-                onClick={() => onChangePage(p)}
-              >
-                <Icon size={15} />
-                {label}
-                {p === 'application' && updates.needsAttention && (
-                  <span className="sb-attn-dot sb-attn-dot-nav" aria-hidden="true" />
-                )}
-              </button>
+            {NAV.map((section, i) => (
+              <Fragment key={i}>
+                {i > 0 && <div className="sb-settings-nav-sep" role="separator" />}
+                {section.map(({ page: p, label, Icon }) => (
+                  <button
+                    key={p}
+                    className={`sb-settings-nav-item${page === p ? ' active' : ''}`}
+                    onClick={() => onChangePage(p)}
+                  >
+                    <Icon size={15} />
+                    {label}
+                    {p === 'updates' && updates.needsAttention && (
+                      <span className="sb-attn-dot sb-attn-dot-nav" aria-hidden="true" />
+                    )}
+                  </button>
+                ))}
+              </Fragment>
             ))}
           </nav>
 
           <div className={`sb-settings-page sb-page-${page}`}>
             {page === 'appearance' ? (
-              <>
-                <div className="sb-modal-group">
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">Theme</div>
-                    <div className="sb-seg" role="radiogroup" aria-label="Theme">
-                      {THEME_MODES.map((m) => (
-                        <button
-                          key={m.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={themeMode === m.value}
-                          className={`sb-seg-btn${themeMode === m.value ? ' active' : ''}`}
-                          onClick={() => onSetThemeMode(m.value)}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="sb-setting-desc">Follow the system theme, or force light or dark.</div>
-                  </div>
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">App icon</div>
-                    <div className="sb-seg" role="radiogroup" aria-label="App icon">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={!darkIcon}
-                        className={`sb-seg-btn${!darkIcon ? ' active' : ''}`}
-                        onClick={() => onSetDarkIcon(false)}
-                      >
-                        Light
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={darkIcon}
-                        className={`sb-seg-btn${darkIcon ? ' active' : ''}`}
-                        onClick={() => onSetDarkIcon(true)}
-                      >
-                        Dark
-                      </button>
-                    </div>
-                    <div className="sb-setting-desc">Use a dark dock icon, independent of the app theme.</div>
-                  </div>
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">Sidebar</div>
-                    <div className="sb-seg" role="radiogroup" aria-label="Sidebar">
-                      {RAIL_DENSITIES.map((d) => (
-                        <button
-                          key={d.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={railDensity === d.value}
-                          className={`sb-seg-btn${railDensity === d.value ? ' active' : ''}`}
-                          onClick={() => onSetRailDensity(d.value)}
-                        >
-                          {d.label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="sb-setting-desc">
-                      Compact rows are one line; hover one for its preview, folder and last activity.
-                      Spacious rows show the preview and details inline.
-                    </div>
-                  </div>
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">Tabs and split view</div>
-                    <div className="sb-seg" role="radiogroup" aria-label="Tabs and split view">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={tabsEnabled}
-                        className={`sb-seg-btn${tabsEnabled ? ' active' : ''}`}
-                        onClick={() => onSetTabsEnabled(true)}
-                      >
-                        On
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={!tabsEnabled}
-                        className={`sb-seg-btn${!tabsEnabled ? ' active' : ''}`}
-                        onClick={() => onSetTabsEnabled(false)}
-                      >
-                        Off
-                      </button>
-                    </div>
-                    <div className="sb-setting-desc">
-                      Keep several conversations open at once in a tab strip, split the view into two
-                      panes, and open conversations in their own windows. Clicking a conversation
-                      previews it in a replaceable tab; double-clicking, resuming or typing in it keeps
-                      that tab. Turn this off to show one conversation at a time.
-                    </div>
-                  </div>
-                  <div className="sb-setting" aria-disabled={!tabsEnabled}>
-                    <div className="sb-setting-title">Tab overflow</div>
-                    <div
-                      className="sb-seg"
-                      role="radiogroup"
-                      aria-label="Tab overflow"
-                      aria-disabled={!tabsEnabled}
-                      aria-describedby="tab-layout-description"
-                    >
-                      {(['wrap', 'scroll'] as const).map((layout) => (
-                        <button
-                          key={layout}
-                          type="button"
-                          role="radio"
-                          aria-checked={tabLayout === layout}
-                          disabled={!tabsEnabled}
-                          className={`sb-seg-btn${tabLayout === layout ? ' active' : ''}`}
-                          onClick={() => onSetTabLayout(layout)}
-                        >
-                          {layout === 'wrap' ? 'Wrap' : 'Scroll'}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="sb-setting-desc" id="tab-layout-description">
-                      Wrap tabs onto multiple rows, or scroll horizontally in a single row.
-                      {!tabsEnabled && ' Enable Tabs and split view to change this setting.'}
-                    </div>
-                  </div>
-                </div>
-              </>
-            ) : page === 'application' ? (
+              <div className="sb-modal-group">
+                <SettingRow label="App theme">
+                  {({ labelId }) => (
+                    <Segmented options={THEME_MODES} value={themeMode} onChange={onSetThemeMode} labelledBy={labelId} />
+                  )}
+                </SettingRow>
+                <SettingRow label="App icon" tip="Use a dark Dock icon, independent of the app theme.">
+                  {({ labelId }) => (
+                    <Segmented options={ICON_VARIANTS} value={darkIcon} onChange={onSetDarkIcon} labelledBy={labelId} />
+                  )}
+                </SettingRow>
+                <SettingRow label="Sidebar" caption="Compact rows show details on hover.">
+                  {({ labelId, captionId }) => (
+                    <Segmented
+                      options={RAIL_DENSITIES}
+                      value={railDensity}
+                      onChange={onSetRailDensity}
+                      labelledBy={labelId}
+                      describedBy={captionId}
+                    />
+                  )}
+                </SettingRow>
+                <SettingRow
+                  label="Tabs and split view"
+                  tip={TABS_TIP}
+                  caption="Open several conversations as tabs, side by side, or in their own windows."
+                >
+                  {({ labelId, captionId }) => (
+                    <Toggle
+                      checked={tabsEnabled}
+                      onChange={onSetTabsEnabled}
+                      labelledBy={labelId}
+                      describedBy={captionId}
+                    />
+                  )}
+                </SettingRow>
+                <SettingRow label="Tab overflow" tip={TAB_OVERFLOW_TIP} disabled={!tabsEnabled}>
+                  {({ labelId }) => (
+                    <Segmented
+                      options={TAB_LAYOUTS}
+                      value={tabLayout}
+                      onChange={onSetTabLayout}
+                      labelledBy={labelId}
+                      disabled={!tabsEnabled}
+                      disabledTip="Turn on Tabs and split view to change this."
+                    />
+                  )}
+                </SettingRow>
+              </div>
+            ) : page === 'updates' ? (
               <>
                 <div className="sb-modal-group">
                   <UpdatesSetting updates={updates} />
                 </div>
                 <div className="sb-modal-group">
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">What’s new</div>
-                    <button className="sb-setting-btn sb-setting-btn-start" onClick={onShowWhatsNew}>
-                      Show what’s new
-                    </button>
-                    <div className="sb-setting-desc">Opens the What’s new dialog again, with every release’s highlights.</div>
-                  </div>
-                </div>
-                <div className="sb-modal-group">
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">
-                      Maximum live sessions
-                      <button
-                        type="button"
-                        className="sb-info"
-                        data-tip={CAP_TIP}
-                        data-tip-wide
-                        aria-label="About the live-session limit"
-                      >
-                        <Info size={14} />
+                  <SettingRow label="What’s new">
+                    {() => (
+                      <button type="button" className="sb-setting-btn" onClick={onShowWhatsNew}>
+                        Show what’s new
                       </button>
-                    </div>
-                    <div className="sb-slider-control">
-                      {/* The input carries a track POSITION, not the cap — the scale is piecewise so the
-                          default sits mid-track (see lib/maxLiveScale.ts). aria-valuetext restores the
-                          real number for screen readers, which would otherwise announce the position. */}
-                      <input
-                        type="range"
-                        className="sb-slider"
-                        min={0}
-                        max={SLIDER_STEPS}
-                        step={1}
-                        value={sliderPos}
-                        onChange={(e) =>
-                          onSetMaxLive(
-                            valueForPosition(
-                              parseInt(e.target.value, 10),
-                              maxLiveMin,
-                              maxLiveDefault,
-                              maxLiveMax
-                            )
-                          )
-                        }
-                        aria-label="Maximum live sessions"
-                        aria-valuetext={String(maxLiveSessions)}
-                        style={{ '--pct': `${sliderPos}%` } as CSSProperties}
-                      />
-                      <span className="sb-slider-value">{maxLiveSessions}</span>
-                      <button
-                        type="button"
-                        className="sb-slider-reset"
-                        onClick={onResetMaxLive}
-                        disabled={maxLiveSessions === maxLiveDefault}
-                        data-tip={`Reset to default (${maxLiveDefault})`}
-                        aria-label={`Reset to default (${maxLiveDefault})`}
-                      >
-                        <Reset size={14} />
-                      </button>
-                    </div>
-                    <div className="sb-setting-desc">
-                      How many conversations can run at once before Switchboard reclaims the
-                      longest-idle one to make room.
-                    </div>
-                  </div>
-                </div>
-                <div className="sb-modal-group">
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">Copy as markdown</div>
-                    <div className="sb-seg" role="radiogroup" aria-label="Copy as markdown">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={markdownCopy}
-                        className={`sb-seg-btn${markdownCopy ? ' active' : ''}`}
-                        onClick={() => onSetMarkdownCopy(true)}
-                      >
-                        On
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={!markdownCopy}
-                        className={`sb-seg-btn${!markdownCopy ? ' active' : ''}`}
-                        onClick={() => onSetMarkdownCopy(false)}
-                      >
-                        Off
-                      </button>
-                    </div>
-                    <div className="sb-setting-desc">
-                      Preserves Markdown formatting inside broader selections. Exact component selections
-                      copy their content; copy buttons preserve complete formatting. Turn this off for plain text.{' '}
-                      <kbd className="sb-kbd">⇧⌘C</kbd> copies a selection the other way.
-                    </div>
-                  </div>
-                </div>
-                <div className="sb-modal-group">
-                  <div className="sb-setting">
-                    <div className="sb-setting-title">Default agent</div>
-                    <div
-                      className="sb-seg"
-                      role="radiogroup"
-                      aria-label="Default agent"
-                      aria-disabled={defaultAgentDisabled}
-                      data-tip={lockedAgentTip}
-                      data-tip-wide
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={defaultAgentChoice === 'none'}
-                        disabled={defaultAgentDisabled}
-                        className={`sb-seg-btn${defaultAgentChoice === 'none' ? ' active' : ''}`}
-                        onClick={() => onSetDefaultAgentChoice('none')}
-                      >
-                        No default
-                      </button>
-                      {(['claude', 'codex'] as AgentKind[]).map((a) => (
-                        <button
-                          key={a}
-                          type="button"
-                          role="radio"
-                          aria-checked={defaultAgentChoice === a}
-                          disabled={defaultAgentDisabled}
-                          className={`sb-seg-btn${defaultAgentChoice === a ? ' active' : ''}`}
-                          onClick={() => onSetDefaultAgentChoice(a)}
-                        >
-                          <AgentLogo agent={a} size={13} />
-                          {AGENTS[a].label}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="sb-setting-desc">
-                      Preselects this agent when you start a new conversation with{' '}
-                      <kbd className="sb-kbd">⌘N</kbd> or a folder&apos;s pencil.
-                    </div>
-                  </div>
+                    )}
+                  </SettingRow>
                 </div>
               </>
+            ) : page === 'application' ? (
+              <>
+                <div className="sb-modal-group">
+                  <SettingRow
+                    label="Maximum live sessions"
+                    tip={CAP_TIP}
+                    caption="How many conversations can run at once before Switchboard reclaims the longest-idle one to make room."
+                  >
+                    {({ labelId, captionId }) => (
+                      <div className="sb-slider-control">
+                        {/* The input carries a track POSITION, not the cap — the scale is piecewise so the
+                            default sits mid-track (see lib/maxLiveScale.ts). aria-valuetext restores the
+                            real number for screen readers, which would otherwise announce the position. */}
+                        <input
+                          type="range"
+                          className="sb-slider"
+                          min={0}
+                          max={SLIDER_STEPS}
+                          step={1}
+                          value={sliderPos}
+                          onChange={(e) =>
+                            onSetMaxLive(
+                              valueForPosition(
+                                parseInt(e.target.value, 10),
+                                maxLiveMin,
+                                maxLiveDefault,
+                                maxLiveMax
+                              )
+                            )
+                          }
+                          aria-labelledby={labelId}
+                          aria-describedby={captionId}
+                          aria-valuetext={String(maxLiveSessions)}
+                          style={{ '--pct': `${sliderPos}%` } as CSSProperties}
+                        />
+                        <span className="sb-slider-value">{maxLiveSessions}</span>
+                        <button
+                          type="button"
+                          className="sb-slider-reset"
+                          onClick={onResetMaxLive}
+                          disabled={maxLiveSessions === maxLiveDefault}
+                          data-tip={`Reset to default (${maxLiveDefault})`}
+                          aria-label={`Reset to default (${maxLiveDefault})`}
+                        >
+                          <Reset size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </SettingRow>
+                  <SettingRow
+                    label="Default copy behavior"
+                    tip={COPY_TIP}
+                    caption={
+                      <>
+                        <div>Choose what a selection in the Formatted view copies to the clipboard.{' '}</div>
+                        {/* The two keys in one column, so both lines' text starts at the same place. The
+                            spaces around each line's words collapse on screen but keep the key and its
+                            words apart in the description a screen reader reads. */}
+                        <div className="sb-copy-keys">
+                          <kbd className="sb-kbd">⌘C</kbd>
+                          <span>{` copies ${markdownCopy ? 'Markdown' : 'plain text'} `}</span>
+                          <kbd className="sb-kbd">⇧⌘C</kbd>
+                          <span>{` copies ${markdownCopy ? 'plain text' : 'Markdown'} `}</span>
+                        </div>
+                      </>
+                    }
+                  >
+                    {({ labelId, captionId }) => (
+                      <PopupMenu
+                        options={COPY_FORMATS}
+                        value={markdownCopy ? 'markdown' : 'plain'}
+                        onChange={(format) => onSetMarkdownCopy(format === 'markdown')}
+                        labelledBy={labelId}
+                        describedBy={captionId}
+                      />
+                    )}
+                  </SettingRow>
+                  <SettingRow label="Default agent" tip={AGENT_TIP}>
+                    {({ labelId }) => (
+                      <PopupMenu
+                        options={AGENT_OPTIONS}
+                        value={defaultAgentChoice}
+                        onChange={onSetDefaultAgentChoice}
+                        labelledBy={labelId}
+                        disabled={defaultAgentDisabled}
+                        disabledTip={lockedAgentTip}
+                      />
+                    )}
+                  </SettingRow>
+                </div>
+              </>
+            ) : page === 'notifications' ? (
+              <NotificationSettings />
             ) : page === 'beta' ? (
               <div className="sb-modal-group">
                 <div className="sb-beta-callout">
                   <Warning size={16} />
                   <span>Beta features are experimental and subject to change.</span>
                 </div>
-                <NotificationSettings />
-                <div className="sb-setting">
-                  <div className="sb-setting-title">Move stopped conversations down</div>
-                  <div className="sb-seg" role="radiogroup" aria-label="Move stopped conversations down">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={liveFirst}
-                      className={`sb-seg-btn${liveFirst ? ' active' : ''}`}
-                      onClick={() => onSetLiveFirst(true)}
-                    >
-                      On
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={!liveFirst}
-                      className={`sb-seg-btn${!liveFirst ? ' active' : ''}`}
-                      onClick={() => onSetLiveFirst(false)}
-                    >
-                      Off
-                    </button>
-                  </div>
-                  <div className="sb-setting-desc">
-                    Turning this on moves live conversations above the rest. While it&apos;s on, a conversation
-                    moves down when it stops.
-                  </div>
-                </div>
-                <div className="sb-setting">
-                  <div className="sb-setting-title">Liveness dot color</div>
-                  <div className="sb-dotcolor-control">
-                    <input
-                      type="color"
-                      className="sb-dotcolor-input"
-                      aria-label="Liveness dot color"
-                      value={draft ?? dotColor ?? DOT_COLOR_PLACEHOLDER}
-                      onChange={(e) => pickDotColor(e.currentTarget.value)}
-                    />
-                    <span className="sb-dotcolor-hex">{draft ?? dotColor ?? 'Default'}</span>
-                    {/* The shipped dot markup, so the sample shows the color as it will actually
-                        be drawn rather than as it was picked. */}
-                    <span className="sb-dotcolor-dots" aria-hidden="true">
-                      <span className="sb-dot awaiting" />
-                      <span className="sb-dot quiet" />
-                    </span>
-                    <button
-                      type="button"
-                      className="sb-slider-reset"
-                      onClick={resetDotColor}
-                      disabled={dotColor === null && draft === null}
-                      data-tip="Reset to default (cobalt)"
-                      aria-label="Reset to default (cobalt)"
-                    >
-                      <Reset size={14} />
-                    </button>
-                  </div>
-                  <div className="sb-setting-desc">
-                    Recolors the liveness dot in every state; other cobalt marks are unchanged.
-                    Adjusted as needed to stay legible in both themes — the samples show the result.
-                  </div>
-                </div>
+                <SettingRow label="Move stopped conversations down" tip={LIVE_FIRST_TIP}>
+                  {({ labelId }) => <Toggle checked={liveFirst} onChange={onSetLiveFirst} labelledBy={labelId} />}
+                </SettingRow>
+                <SettingRow label="Liveness dot color" tip={DOT_COLOR_TIP} stacked>
+                  {({ labelId }) => (
+                    <div className="sb-dotcolor-control">
+                      <input
+                        type="color"
+                        className="sb-dotcolor-input"
+                        aria-labelledby={labelId}
+                        value={draft ?? dotColor ?? DOT_COLOR_PLACEHOLDER}
+                        onChange={(e) => pickDotColor(e.currentTarget.value)}
+                      />
+                      <span className="sb-dotcolor-hex">{draft ?? dotColor ?? 'Default'}</span>
+                      {/* The shipped dot markup, so the sample shows the color as it will actually
+                          be drawn rather than as it was picked. */}
+                      <span className="sb-dotcolor-dots" aria-hidden="true">
+                        <span className="sb-dot awaiting" />
+                        <span className="sb-dot quiet" />
+                      </span>
+                      <button
+                        type="button"
+                        className="sb-slider-reset"
+                        onClick={resetDotColor}
+                        disabled={dotColor === null && draft === null}
+                        data-tip="Reset to default (cobalt)"
+                        aria-label="Reset to default (cobalt)"
+                      >
+                        <Reset size={14} />
+                      </button>
+                    </div>
+                  )}
+                </SettingRow>
               </div>
             ) : page === 'shortcuts' ? (
               // Columns on a wrapper, not the page: the page is the scroll container, and columns on a

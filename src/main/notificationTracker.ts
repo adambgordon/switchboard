@@ -94,7 +94,9 @@ export class NotificationTracker {
   // A visible indexed conversation can be the eventual identity of a *different* placeholder pane.
   // Keep these read times only until all pending terminals have been named.
   private beforeBinding?: { read: Map<string, number>; visible: ReadonlySet<string> }
-  private prefs = DEFAULT_NOTIFICATION_PREFERENCES
+  // Both events start off, whatever the defaults: the first sync that turns one on sets its cutoff,
+  // so nothing from before opt-in is posted.
+  private prefs: NotificationPreferences = { ...DEFAULT_NOTIFICATION_PREFERENCES, needsInput: false, turnFinished: false }
   private inputSince = 0
   private finishSince = 0
   private disposed = false

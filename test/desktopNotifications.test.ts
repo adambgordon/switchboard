@@ -15,9 +15,13 @@ const settle = (): Promise<void> => new Promise(resolve => setImmediate(resolve)
 const noop = (): void => {}
 let dir: string
 let file: string
+// Notifications are on for a first run. Most suites exercise opting in, so they start from a saved
+// opt-out; the first-run suite removes it.
+const OPTED_OUT = { needsInput: false, turnFinished: false, detail: 'title' }
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'notification-test-'))
   file = join(dir, 'settings.json')
+  writeFileSync(file, JSON.stringify({ version: 1, preferences: OPTED_OUT, delivered: [], remove: [] }))
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -51,12 +55,14 @@ function trackerFor(service: DesktopNotifications, owns: () => boolean | Promise
 
 describe('desktop notification delivery', () => {
   it('leaves the native sender untouched until opt-in and shares concurrent permission checks', async () => {
+    const saved = readFileSync(file, 'utf8')
     const { service, requests } = desktop()
-    expect((await service.settings()).preferences).toEqual({ needsInput: false, turnFinished: false, detail: 'title' })
+    expect((await service.settings()).preferences).toEqual(OPTED_OUT)
     await service.test()
     await service.update({ turnFinished: 'true', detail: 'anything' })
+    await service.requestAccess()
     expect(requests).toEqual([])
-    expect(existsSync(file)).toBe(false)
+    expect(readFileSync(file, 'utf8')).toBe(saved)
     await service.update({ needsInput: true })
     await service.update({ turnFinished: true })
     await Promise.all([service.settings(), service.settings()])
@@ -1061,6 +1067,80 @@ describe('desktop notification delivery', () => {
     await settle()
     expect(restored.requests).toEqual([{ op: 'remove', ids: [id] }])
     expect(restored.service.claim(id)).toBeNull()
+  })
+})
+
+describe('first-run notification access', () => {
+  // The sender answers each op from a script, so a test can say what macOS has decided so far.
+  function scripted(answers: Partial<Record<SenderRequest['op'], NotificationPermission | Error>>) {
+    return desktop(async request => {
+      const answer = answers[request.op] ?? 'authorized'
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+  }
+
+  it('turns both banners on with conversation titles when nothing is saved, and writes nothing until a change', async () => {
+    rmSync(file)
+    const { service } = desktop()
+    expect((await service.settings()).preferences).toEqual({ needsInput: true, turnFinished: true, detail: 'title' })
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('asks macOS once when terminals start while the permission is undecided', async () => {
+    rmSync(file)
+    const { service, requests } = scripted({ status: 'notDetermined' })
+    await Promise.all([service.requestAccess(), service.requestAccess()])
+    expect(requests.map(r => r.op)).toEqual(['status', 'authorize'])
+    expect(service.state.permission).toBe('authorized')
+  })
+
+  it('does not ask again in the same run after a request that failed', async () => {
+    rmSync(file)
+    const { service, requests } = scripted({ status: 'notDetermined', authorize: new Error('offline') })
+    await service.requestAccess()
+    expect(service.state.permission).toBe('notDetermined')
+    await service.requestAccess()
+    expect(requests.map(r => r.op)).toEqual(['status', 'authorize'])
+  })
+
+  it.each(['authorized', 'denied'] as const)('leaves a permission that is already %s alone', async (permission) => {
+    rmSync(file)
+    const { service, requests } = scripted({ status: permission })
+    await service.requestAccess()
+    expect(requests.map(r => r.op)).toEqual(['status'])
+    expect(service.state.permission).toBe(permission)
+    // A fresh service that learned the answer from an open Preferences page has nothing to ask.
+    const next = scripted({ status: permission })
+    await next.service.settings(true)
+    next.requests.length = 0
+    await next.service.requestAccess()
+    expect(next.requests).toEqual([])
+  })
+
+  it('does not prompt when the sender cannot confirm the permission is still undecided', async () => {
+    rmSync(file)
+    let reachable = true
+    const { service, requests } = desktop(async request => {
+      if (request.op === 'status' && !reachable) throw new Error('offline')
+      return request.op === 'status' ? 'notDetermined' : 'authorized'
+    })
+    await service.settings(true)
+    expect(service.state.permission).toBe('notDetermined')
+    reachable = false
+    await service.requestAccess()
+    expect(requests.map(r => r.op)).toEqual(['status', 'status'])
+    expect(service.state.error).toMatch(/reach/)
+  })
+
+  it('keeps the run’s request for a terminal started after notifications are turned on', async () => {
+    const { service, requests } = scripted({ status: 'notDetermined', authorize: 'notDetermined' })
+    await service.requestAccess()
+    expect(requests).toEqual([])
+    await service.update({ needsInput: true })
+    expect(requests.map(r => r.op)).toEqual(['authorize'])
+    await service.requestAccess()
+    expect(requests.map(r => r.op)).toEqual(['authorize', 'status', 'authorize'])
   })
 })
 

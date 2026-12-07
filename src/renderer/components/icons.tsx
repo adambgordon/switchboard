@@ -164,6 +164,15 @@ export const AppWindow = (p: IconProps) =>
     </>,
     p
   )
+// An arrow down into a ring: an update arriving.
+export const ArrowDownCircle = (p: IconProps) =>
+  svg(
+    <>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 8v8M8 12l4 4 4-4" />
+    </>,
+    p
+  )
 export const Flask = (p: IconProps) =>
   svg(
     <>

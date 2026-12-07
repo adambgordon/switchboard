@@ -102,7 +102,7 @@ interface Props {
 }
 
 /**
- * The Updates control on the Preferences → Application page. A thin presenter over the App-owned
+ * The Updates control on the Preferences → Updates page. A thin presenter over the App-owned
  * `useUpdates` state (so a launch-time check and the gear/nav attention dot share it). Single-button-
  * per-state: every state surfaces exactly ONE action (or none), never a row of choices. While a check
  * is in flight the action slot holds a disabled "Checking…" button. Updates download and build in the

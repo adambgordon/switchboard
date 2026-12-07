@@ -57,6 +57,7 @@ export class DesktopNotifications {
   private withdrawing: Promise<boolean> | null = null
   private wakeWithdrawals?: () => void
   private checking: Promise<void> | null = null
+  private accessRequest: Promise<void> | null = null
   private phase: 'active' | 'draining' | 'disposed' = 'active'
   private quitDrain?: Promise<void>
 
@@ -170,6 +171,22 @@ export class DesktopNotifications {
     })
     this.checking = run
     void run.then(() => { if (this.checking === run) this.checking = null })
+    return run
+  }
+
+  /**
+   * Asks macOS for permission when a terminal starts, so banners can be delivered without a visit to
+   * Preferences. Only an undecided permission is asked about, and only once per run: a denial stays
+   * the user's answer until they change it in System Settings.
+   */
+  requestAccess(): Promise<void> {
+    if (this.accessRequest) return this.accessRequest
+    if (!this.enabled || (this.permission !== 'unknown' && this.permission !== 'notDetermined')) return Promise.resolve()
+    const run = (async () => {
+      await this.check('status')
+      if (this.permission === 'notDetermined' && !this.error) await this.check('authorize')
+    })()
+    this.accessRequest = run
     return run
   }
 

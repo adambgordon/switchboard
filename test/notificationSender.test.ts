@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -14,6 +14,13 @@ import { cleanTitle } from '../src/main/sessions/parser'
 const exec = promisify(execFile)
 const id = 'aad3053b-b60f-4fd1-8144-7e9b030bb37b'
 const scheme = 'dev.adamgordon.switchboard.notification://'
+
+// Notifications are on for a first run. These cases start from a saved opt-out, so turning one on
+// is what asks for permission.
+function optedOut(file: string): string {
+  writeFileSync(file, JSON.stringify({ version: 1, preferences: { needsInput: false, turnFinished: false, detail: 'title' } }))
+  return file
+}
 
 it('accepts only a reveal URL for this product and a complete UUID', () => {
   expect(notificationClickId(scheme + 'reveal/' + id.toUpperCase())).toBe(id)
@@ -86,7 +93,7 @@ describe.skipIf(process.platform !== 'darwin')('private native sender transport'
   })
 
   it.each(['generic', 'opt out', 'read'])('cancels a post awaiting the authenticated peer on %s', async change => {
-    const file = join(artifacts, change + '.json')
+    const file = optedOut(join(artifacts, change + '.json'))
     const commands: string[] = []
     const received: Buffer[] = []
     let ready!: () => void
@@ -125,7 +132,7 @@ describe.skipIf(process.platform !== 'darwin')('private native sender transport'
     let ready!: () => void
     const written = new Promise<void>(resolve => { ready = resolve })
     let reply!: () => void
-    const service = new DesktopNotifications(join(artifacts, 'handed-off.json'), async (request, handoff) => {
+    const service = new DesktopNotifications(optedOut(join(artifacts, 'handed-off.json')), async (request, handoff) => {
       if (request.op !== 'post') { requests.push(request); return 'authorized' }
       return exchangeNotification(directory, request, async token => {
         const client = connect(senderSocketPath(directory, token))
