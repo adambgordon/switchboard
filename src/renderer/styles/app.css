@@ -1726,14 +1726,17 @@ body.sb-resizing .sb-pane {
   border-radius: 50%;
 }
 
-/* Banner detail: the choices on the left, the example banner they produce on the right. */
+/* Banner detail: the choices on the left, the example banner they produce on the right. On a page too
+   narrow for both (a small window zoomed in), the banner drops below the choices rather than squeezing
+   them: the choices keep room for their longest label. */
 .sb-banner-setting {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--s5);
 }
 .sb-banner-choice {
-  flex: 1;
+  flex: 1 0 160px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1748,6 +1751,7 @@ body.sb-resizing .sb-pane {
 .sb-banner {
   flex: none;
   width: 310px;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;

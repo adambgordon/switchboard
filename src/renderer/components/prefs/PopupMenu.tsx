@@ -85,7 +85,8 @@ export function PopupMenu<T extends string>({
   }, [place])
 
   // A press anywhere else, a scroll that would leave the list behind its button, or the window losing
-  // focus closes it without choosing.
+  // focus closes it without choosing. Only a scroller holding the button moves it: one elsewhere, such
+  // as a live transcript behind the dialog, leaves the list in place.
   useEffect(() => {
     if (!open) return
     const outside = (e: Event): void => {
@@ -93,14 +94,18 @@ export function PopupMenu<T extends string>({
       if (target && (listRef.current?.contains(target) || buttonRef.current?.contains(target))) return
       close(false)
     }
+    const scrolled = (e: Event): void => {
+      if (e.target instanceof Node && !e.target.contains(buttonRef.current)) return
+      close(false)
+    }
     const dismiss = (): void => close(false)
     document.addEventListener('mousedown', outside, true)
-    window.addEventListener('scroll', outside, true)
+    window.addEventListener('scroll', scrolled, true)
     window.addEventListener('resize', dismiss)
     window.addEventListener('blur', dismiss)
     return () => {
       document.removeEventListener('mousedown', outside, true)
-      window.removeEventListener('scroll', outside, true)
+      window.removeEventListener('scroll', scrolled, true)
       window.removeEventListener('resize', dismiss)
       window.removeEventListener('blur', dismiss)
     }

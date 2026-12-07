@@ -546,6 +546,22 @@ describe('NotificationTracker', () => {
     expect(clear).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['a question', question, { ...both, turnFinished: false }],
+    ['a finished turn', finish, { ...both, needsInput: false }]
+  ] as const)('treats its first sync as the opt-in, ignoring %s from before it', (_name, event, only) => {
+    const post = vi.fn()
+    const tracker = new NotificationTracker({ post, matchedQuestion: vi.fn(), clear: vi.fn(),
+      preview: async () => null, owns: () => true })
+    const before = event('before')
+    advance(10)
+    tracker.sync([live('c', before)], new Set(), only)
+    advance()
+    expect(post).not.toHaveBeenCalled()
+    tracker.sync([live('c', event('after'))], new Set(), only)
+    expect(post.mock.calls.map(([id]) => id)).toEqual(['c'])
+  })
+
   it('seeds viewed and previously read events while awaiting confirmation during opt-in', () => {
     const { sync, tracker, post } = harness(off)
     const pty = { ...live('c', question('old'), 'codex'), awaitingIdentity: 'unverified' as const }
