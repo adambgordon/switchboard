@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { AppWindow, Bell, Close, Flask, Help, Keyboard, Palette, Reset, Warning } from './icons'
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { AppWindow, ArrowDownCircle, Bell, Close, DashedCircle, Flask, Help, Keyboard, Palette, Reset, Warning } from './icons'
 import { DOT_COLOR_COMMIT_MS, DOT_COLOR_PLACEHOLDER, shouldCommit } from '../lib/dotColor'
 import { SLIDER_STEPS, positionForValue, valueForPosition } from '../lib/maxLiveScale'
 import { AGENTS, type AgentKind } from '@shared/types'
@@ -13,6 +13,7 @@ import UpdatesSetting from './UpdatesSetting'
 import NotificationSettings from './NotificationSettings'
 import { SettingRow } from './prefs/SettingRow'
 import { Segmented } from './prefs/Segmented'
+import { RadioList } from './prefs/RadioList'
 import { Toggle } from './prefs/Toggle'
 import { PopupMenu, type PopupOption } from './prefs/PopupMenu'
 
@@ -38,7 +39,7 @@ const TAB_LAYOUTS: { value: TabLayout; label: string }[] = [
 ]
 
 const AGENT_OPTIONS: PopupOption<'none' | AgentKind>[] = [
-  { value: 'none', label: 'No default', icon: <span className="sb-popup-icon-blank" aria-hidden="true" /> },
+  { value: 'none', label: 'No default', icon: <DashedCircle size={13} strokeWidth={1.3} className="sb-popup-icon-none" /> },
   ...(['claude', 'codex'] as AgentKind[]).map((a) => ({
     value: a,
     label: AGENTS[a].label,
@@ -62,15 +63,27 @@ const DOT_COLOR_TIP =
 const CAP_TIP =
   "Each live session is a real agent process with its own terminal. At the limit, starting another reclaims whichever session has been idle longest — sessions still working are never stopped, and you're never blocked from starting a new one. Raising the limit means a higher cap on resource consumption: more memory, CPU, and GPU per live terminal. This is intended to prevent agent processes from overwhelming your machine. Increase at your own risk."
 
-type Page = 'appearance' | 'application' | 'notifications' | 'beta' | 'shortcuts' | 'faq'
+type Page = 'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq'
 
-const NAV: { page: Page; label: string; Icon: (p: { size?: number }) => ReactNode }[] = [
-  { page: 'appearance', label: 'Appearance', Icon: Palette },
-  { page: 'application', label: 'Application', Icon: AppWindow },
-  { page: 'notifications', label: 'Notifications', Icon: Bell },
-  { page: 'beta', label: 'Beta Features', Icon: Flask },
-  { page: 'shortcuts', label: 'Keyboard Shortcuts', Icon: Keyboard },
-  { page: 'faq', label: 'FAQ', Icon: Help }
+interface NavItem {
+  page: Page
+  label: string
+  Icon: (p: { size?: number }) => ReactNode
+}
+
+// Two sections, each alphabetical: the settings pages, then the reference pages under a hairline.
+const NAV: NavItem[][] = [
+  [
+    { page: 'appearance', label: 'Appearance', Icon: Palette },
+    { page: 'application', label: 'Application', Icon: AppWindow },
+    { page: 'beta', label: 'Beta Features', Icon: Flask },
+    { page: 'notifications', label: 'Notifications', Icon: Bell },
+    { page: 'updates', label: 'Updates', Icon: ArrowDownCircle }
+  ],
+  [
+    { page: 'faq', label: 'FAQ', Icon: Help },
+    { page: 'shortcuts', label: 'Keyboard Shortcuts', Icon: Keyboard }
+  ]
 ]
 
 interface Shortcut {
@@ -274,7 +287,7 @@ interface Props {
   page: Page | null
   onChangePage: (p: Page) => void
   onClose: () => void
-  /** The shared self-update state (App-owned). Feeds the Updates control and the Application-nav dot. */
+  /** The shared self-update state (App-owned). Feeds the Updates control and the Updates-nav dot. */
   updates: Updates
   // --- App page: appearance ---
   /** The current theme mode (system / light / dark). */
@@ -329,19 +342,21 @@ interface Props {
   onPreviewDotColor: (hex: string | null) => void
   /** Set the Markdown-copy behavior (a toggle). */
   onSetMarkdownCopy: (value: boolean) => void
-  /** Reopen the What's new dialog (Application page). */
+  /** Reopen the What's new dialog (Updates page). */
   onShowWhatsNew: () => void
 }
 
 /**
- * The Preferences modal — a left nav (Appearance / Application / Notifications / Beta Features /
- * Shortcuts / FAQ) over the shared scrim+card. Appearance holds theme, dock icon, sidebar density and
- * the tabs / split / windows setting with its tab layout; Application holds Updates (first), What's
- * new, the live-session cap, Markdown copy and the new-conversation default agent; Notifications holds
- * the banner choices; Beta Features holds moving stopped conversations down and the liveness dot
- * color; Shortcuts / FAQ are reference. Settings are rows (see `SettingRow`): label on the left,
- * control on the right, longer explanations behind an ⓘ. Open it to a specific page via
- * `page` (⌘, / title-bar gear → appearance; ⌘? / footer ? → shortcuts). Esc / scrim / ✕ close — Esc is
+ * The Preferences modal — a left nav over the shared scrim+card, in two alphabetical sections: the
+ * settings pages (Appearance / Application / Beta Features / Notifications / Updates), then the
+ * reference pages (FAQ / Keyboard Shortcuts) under a hairline. Appearance holds the app theme, dock
+ * icon, sidebar density and the tabs / split / windows setting with its tab overflow; Application holds
+ * the live-session cap, Markdown copy and the new-conversation default agent; Beta Features holds
+ * moving stopped conversations down and the liveness dot color; Notifications holds the banner choices;
+ * Updates holds the update check and What's new. Settings are rows (see `SettingRow`): label on the
+ * left, control on the right, longer explanations behind an ⓘ. Open it to a specific page via `page`
+ * (⌘, / title-bar gear → appearance, or updates while an update needs attention; ⌘? / footer ? →
+ * shortcuts). Esc / scrim / ✕ close — Esc is
  * handled by App's global key handler, which also makes the rest of the keyboard inert while open.
  */
 export default function SettingsModal({
@@ -475,25 +490,30 @@ export default function SettingsModal({
         </div>
         <div className="sb-settings-body">
           <nav className="sb-settings-nav">
-            {NAV.map(({ page: p, label, Icon }) => (
-              <button
-                key={p}
-                className={`sb-settings-nav-item${page === p ? ' active' : ''}`}
-                onClick={() => onChangePage(p)}
-              >
-                <Icon size={15} />
-                {label}
-                {p === 'application' && updates.needsAttention && (
-                  <span className="sb-attn-dot sb-attn-dot-nav" aria-hidden="true" />
-                )}
-              </button>
+            {NAV.map((section, i) => (
+              <Fragment key={i}>
+                {i > 0 && <div className="sb-settings-nav-sep" role="separator" />}
+                {section.map(({ page: p, label, Icon }) => (
+                  <button
+                    key={p}
+                    className={`sb-settings-nav-item${page === p ? ' active' : ''}`}
+                    onClick={() => onChangePage(p)}
+                  >
+                    <Icon size={15} />
+                    {label}
+                    {p === 'updates' && updates.needsAttention && (
+                      <span className="sb-attn-dot sb-attn-dot-nav" aria-hidden="true" />
+                    )}
+                  </button>
+                ))}
+              </Fragment>
             ))}
           </nav>
 
           <div className={`sb-settings-page sb-page-${page}`}>
             {page === 'appearance' ? (
               <div className="sb-modal-group">
-                <SettingRow label="Theme">
+                <SettingRow label="App theme">
                   {({ labelId }) => (
                     <Segmented options={THEME_MODES} value={themeMode} onChange={onSetThemeMode} labelledBy={labelId} />
                   )}
@@ -505,7 +525,7 @@ export default function SettingsModal({
                 </SettingRow>
                 <SettingRow label="Sidebar" caption="Compact rows show details on hover.">
                   {({ labelId, captionId }) => (
-                    <Segmented
+                    <RadioList
                       options={RAIL_DENSITIES}
                       value={railDensity}
                       onChange={onSetRailDensity}
@@ -517,9 +537,9 @@ export default function SettingsModal({
                 <SettingRow label="Tabs and split view" tip={TABS_TIP}>
                   {({ labelId }) => <Toggle checked={tabsEnabled} onChange={onSetTabsEnabled} labelledBy={labelId} />}
                 </SettingRow>
-                <SettingRow label="Tab overflow" nested disabled={!tabsEnabled}>
+                <SettingRow label="Tab overflow" disabled={!tabsEnabled}>
                   {({ labelId }) => (
-                    <Segmented
+                    <RadioList
                       options={TAB_LAYOUTS}
                       value={tabLayout}
                       onChange={onSetTabLayout}
@@ -530,7 +550,7 @@ export default function SettingsModal({
                   )}
                 </SettingRow>
               </div>
-            ) : page === 'application' ? (
+            ) : page === 'updates' ? (
               <>
                 <div className="sb-modal-group">
                   <UpdatesSetting updates={updates} />
@@ -543,6 +563,11 @@ export default function SettingsModal({
                       </button>
                     )}
                   </SettingRow>
+                </div>
+              </>
+            ) : page === 'application' ? (
+              <>
+                <div className="sb-modal-group">
                   <SettingRow
                     label="Maximum live sessions"
                     tip={CAP_TIP}
@@ -595,7 +620,7 @@ export default function SettingsModal({
                     tip={COPY_TIP}
                     caption={
                       <>
-                        <kbd className="sb-kbd">⇧⌘C</kbd> copies the other way.
+                        <kbd className="sb-kbd">⇧⌘C</kbd> copies as {markdownCopy ? 'plain text' : 'Markdown'}.
                       </>
                     }
                   >

@@ -23,7 +23,7 @@ const ICON = 26
 
 /**
  * What changed, one slide per feature: at launch the releases this profile has not seen (see
- * `WHATS_NEW_RELEASES`), and all of them when reopened from Preferences → Application. Drawn, not
+ * `WHATS_NEW_RELEASES`), and all of them when reopened from Preferences → Updates. Drawn, not
  * screenshotted: a picture of the app would be a picture of someone's conversations.
  *
  * In slide copy, a keyboard shortcut or modifier-click is a key cap, one `<kbd className="sb-kbd">` per
@@ -57,8 +57,7 @@ function Deck({
             title: 'Notifications',
             body: (
               <>
-                Get a macOS banner when a conversation needs your input or finishes its turn, unless
-                you’re already looking at it. Click a banner to jump straight to the conversation. Choose
+                Get a macOS banner when a conversation needs your input or finishes its turn. Choose
                 which banners you get and how much they show in Preferences → Notifications.
               </>
             )
@@ -224,7 +223,7 @@ function Deck({
             </div>
           ))}
         </div>
-        <p className="sb-whatsnew-again">Want to find this again? Preferences → Application.</p>
+        <p className="sb-whatsnew-again">Want to find this again? Preferences → Updates.</p>
         <div className="sb-whatsnew-foot">
           <button
             className="sb-whatsnew-back"

@@ -138,6 +138,20 @@ export default function NotificationSettings() {
           )}
         </SettingRow>
       ))}
+      {prefs && (
+        <div className="sb-setting sb-banner-setting">
+          <div className="sb-banner-choice">
+            <div className="sb-setting-title" id={detailId}>Banner detail</div>
+            <RadioList options={DETAILS} value={prefs.detail} labelledBy={detailId}
+              describedBy={`${exampleId} ${privacyId}`} onChange={(detail) => void request({ detail })} />
+            <div className="sb-setting-desc" id={privacyId}>
+              {prefs.detail === 'preview' && 'Previews include an excerpt of the question or final reply when available. '}
+              macOS controls what appears on the lock screen.
+            </div>
+          </div>
+          <ExampleBanner id={exampleId} prefs={prefs} />
+        </div>
+      )}
       {(enabled || error) && (
         <SettingRow
           label="macOS permission"
@@ -161,20 +175,6 @@ export default function NotificationSettings() {
             </div>
           )}
         </SettingRow>
-      )}
-      {prefs && (
-        <div className="sb-setting sb-banner-setting">
-          <div className="sb-banner-choice">
-            <div className="sb-setting-title" id={detailId}>Banner detail</div>
-            <RadioList options={DETAILS} value={prefs.detail} labelledBy={detailId}
-              describedBy={`${exampleId} ${privacyId}`} onChange={(detail) => void request({ detail })} />
-            <div className="sb-setting-desc" id={privacyId}>
-              {prefs.detail === 'preview' && 'Previews include an excerpt of the question or final reply when available. '}
-              macOS controls what appears on the lock screen.
-            </div>
-          </div>
-          <ExampleBanner id={exampleId} prefs={prefs} />
-        </div>
       )}
     </div>
   )

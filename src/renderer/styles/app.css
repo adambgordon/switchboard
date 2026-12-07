@@ -659,7 +659,7 @@ body.sb-resizing .sb-pane {
   overflow-y: auto;
 }
 .sb-settings-nav-item {
-  position: relative; /* anchors the Application row's attention dot (.sb-attn-dot-nav) */
+  position: relative; /* anchors the Updates row's attention dot (.sb-attn-dot-nav) */
   display: flex;
   align-items: center;
   gap: 9px;
@@ -682,6 +682,13 @@ body.sb-resizing .sb-pane {
 .sb-settings-nav-item.active:hover {
   color: var(--row-selected-ink);
   background: var(--row-selected);
+}
+/* Sets the reference pages apart from the settings pages: the same hairline as the nav's own edge. */
+.sb-settings-nav-sep {
+  flex-shrink: 0;
+  height: 0;
+  margin: 6px 10px;
+  border-top: 1px solid var(--rule);
 }
 /* The attention dot is drawn in --ink, which the inverted fill would swallow. */
 .sb-settings-nav-item.active .sb-attn-dot-nav {
@@ -786,19 +793,22 @@ body.sb-resizing .sb-pane {
 .sb-page-appearance .sb-modal-group,
 .sb-page-application .sb-modal-group,
 .sb-page-notifications .sb-modal-group,
-.sb-page-beta .sb-modal-group {
+.sb-page-beta .sb-modal-group,
+.sb-page-updates .sb-modal-group {
   margin-top: 0;
 }
 .sb-page-appearance .sb-modal-group:first-child .sb-setting:first-child,
 .sb-page-application .sb-modal-group:first-child .sb-setting:first-child,
 .sb-page-notifications .sb-modal-group:first-child .sb-setting:first-child,
-.sb-page-beta .sb-modal-group:first-child .sb-setting:first-child {
+.sb-page-beta .sb-modal-group:first-child .sb-setting:first-child,
+.sb-page-updates .sb-modal-group:first-child .sb-setting:first-child {
   padding-top: 0;
 }
 .sb-page-appearance .sb-modal-group:last-child .sb-setting:last-child,
 .sb-page-application .sb-modal-group:last-child .sb-setting:last-child,
 .sb-page-notifications .sb-modal-group:last-child .sb-setting:last-child,
-.sb-page-beta .sb-modal-group:last-child .sb-setting:last-child {
+.sb-page-beta .sb-modal-group:last-child .sb-setting:last-child,
+.sb-page-updates .sb-modal-group:last-child .sb-setting:last-child {
   padding-bottom: 0;
   border-bottom: none;
 }
@@ -818,7 +828,8 @@ body.sb-resizing .sb-pane {
   align-self: flex-start;
 }
 .sb-setting-title {
-  font-size: var(--text-base);
+  /* The FAQ question's size and weight (.sb-faq-q). */
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--ink);
 }
@@ -839,14 +850,19 @@ body.sb-resizing .sb-pane {
   display: flex;
   align-items: center;
 }
-/* A setting that applies only while the one above it is on sits indented under it. */
-.sb-setting-nested .sb-setting-text {
-  padding-left: var(--s4);
+/* A radio list is taller than its label, so the label sits at the list's top, level with its first
+   choice, rather than centered beside it. */
+.sb-setting-row:has(.sb-radios) {
+  align-items: flex-start;
+}
+.sb-setting-row:has(.sb-radios) .sb-setting-control {
+  padding-top: 2px;
 }
 .sb-setting[aria-disabled='true'] .sb-setting-title {
   color: var(--ink-faint);
 }
-.sb-setting[aria-disabled='true'] .sb-seg {
+.sb-setting[aria-disabled='true'] .sb-seg,
+.sb-setting[aria-disabled='true'] .sb-radios {
   opacity: 0.45;
 }
 /* Dim the control as one unit, including its selected segment; keep the explanation legible. */
@@ -1605,11 +1621,11 @@ body.sb-resizing .sb-pane {
 .sb-popup:disabled .sb-popup-chevron {
   opacity: 0.4;
 }
-/* Holds the icon column for a choice without one, so every label starts in the same place. */
-.sb-popup-icon-blank {
+/* The mark for a choice without an agent: a faint ring in the logos' box, so every label starts in the
+   same place. */
+.sb-popup-icon-none {
   flex-shrink: 0;
-  width: 13px;
-  height: 13px;
+  color: var(--ink-faint);
 }
 .sb-popup-menu {
   cursor: default;
@@ -1673,6 +1689,9 @@ body.sb-resizing .sb-pane {
 .sb-radio input:not(:checked):hover {
   box-shadow: inset 0 0 0 1px var(--ink-ghost);
 }
+.sb-radio input:disabled {
+  pointer-events: none;
+}
 .sb-radio input:checked {
   box-shadow: inset 0 0 0 4.5px var(--ink);
 }
@@ -1703,7 +1722,7 @@ body.sb-resizing .sb-pane {
   gap: 10px;
   padding: 10px 12px 11px 10px;
   font-family: var(--font-keys);
-  background: var(--paper-sunken);
+  background: var(--paper-raised);
   border: 1px solid var(--rule);
   border-radius: var(--r-lg);
   box-shadow:

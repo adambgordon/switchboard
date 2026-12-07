@@ -13,8 +13,6 @@ interface Props {
   tip?: string
   /** A one-line explanation under the label, for a label that is ambiguous on its own. */
   caption?: ReactNode
-  /** A setting that only applies while the one above it is on: its label is indented under that one. */
-  nested?: boolean
   /** Dims the label; the control carries its own disabled state. */
   disabled?: boolean
   /** A control too wide to sit beside its label (a slider, a picker) goes under it instead. */
@@ -27,7 +25,7 @@ interface Props {
  * on the right, the way macOS System Settings lays out a list of settings. The control is a render
  * prop so it can point its accessible name at the label and its description at the caption.
  */
-export function SettingRow({ label, tip, caption, nested, disabled, stacked, children }: Props) {
+export function SettingRow({ label, tip, caption, disabled, stacked, children }: Props) {
   const id = useId()
   const labelId = `${id}label`
   const captionId = caption ? `${id}caption` : undefined
@@ -43,7 +41,7 @@ export function SettingRow({ label, tip, caption, nested, disabled, stacked, chi
     </div>
   )
   const control = children({ labelId, captionId })
-  const className = `sb-setting${stacked ? '' : ' sb-setting-row'}${nested ? ' sb-setting-nested' : ''}`
+  const className = `sb-setting${stacked ? '' : ' sb-setting-row'}`
   if (stacked) {
     return (
       <div className={className} aria-disabled={disabled || undefined}>

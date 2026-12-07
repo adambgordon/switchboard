@@ -238,7 +238,7 @@ export default function App() {
   const darkIcon = useDarkIcon()
   const updates = useUpdates()
   // While an update is ready or needs the user, Preferences opens where its one action is.
-  const preferencesHome = updates.needsAttention ? 'application' : 'appearance'
+  const preferencesHome = updates.needsAttention ? 'updates' : 'appearance'
   const focused = useWindowFocus()
   // A window opened to show one conversation. It is the same app with the rail hidden — ⌘B brings the
   // browser back — rather than a second, cut-down shell. `persist: false` is load-bearing: layout
@@ -336,7 +336,7 @@ export default function App() {
   // What each chooser remembers across its view remounting — see ChooserMemory.
   const chooserMemoryRef = useRef(new Map<string, ChooserMemory>())
   const [settingsPage, setSettingsPage] = useState<
-    'appearance' | 'application' | 'notifications' | 'beta' | 'shortcuts' | 'faq' | null
+    'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq' | null
   >(null)
   // Conversation-info modal target: which session, and whether to open straight into title-edit vs
   // view (both the pane title and the right-click "Session details…" open in view). Null when closed.
@@ -2606,7 +2606,7 @@ export default function App() {
         if (selectedId) toggleUnread(selectedId)
       } else if (mod && e.key === ',') {
         // ⌘, — macOS-standard Preferences shortcut; opens the Preferences modal to its Appearance page,
-        // or to Application while an update needs attention, as the gear does.
+        // or to Updates while an update needs attention, as the gear does.
         e.preventDefault()
         setSettingsPage(preferencesHome)
       } else if (mod && (e.key === '/' || e.key === '?')) {
