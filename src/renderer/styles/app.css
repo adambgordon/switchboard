@@ -1716,9 +1716,11 @@ body.sb-resizing .sb-pane {
 /* The example banner, drawn to a macOS banner's proportions: a 32px icon tile centered against the
    whole text block, 13px lines on a 16px pitch (bold title, regular body), the time at the title line's
    right, and 12px of padding above and below the taller of icon and text, 13px at the sides. Set in the system face, as
-   macOS draws it. The corner radius is the banner's own, larger than any card in the app. */
+   macOS draws it. The corner radius is the banner's own, larger than any card in the app. Those are a
+   real banner's sizes; the example is drawn at 90% of them, scaled as one so its proportions hold. */
 .sb-banner {
   flex: none;
+  zoom: 0.9;
   width: 344px;
   display: flex;
   align-items: center;
