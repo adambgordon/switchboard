@@ -827,6 +827,13 @@ body.sb-resizing .sb-pane {
 .sb-setting .sb-slider-control {
   align-self: flex-start;
 }
+/* Preferences' segmented controls run shorter than the shared pill: less padding above and below each
+   segment on a fixed line, for a whole-pixel 30px control. The group's padding is untouched, so the
+   selected segment's inset stays the same on all four sides. */
+.sb-settings-page .sb-seg-btn {
+  padding-block: 3px;
+  line-height: 16px;
+}
 .sb-setting-title {
   /* The FAQ question's size and weight (.sb-faq-q). */
   font-size: var(--text-md);
