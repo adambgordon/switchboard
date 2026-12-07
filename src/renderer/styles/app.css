@@ -1733,15 +1733,21 @@ body.sb-resizing .sb-pane {
   cursor: default;
   user-select: none;
 }
-/* A dark banner is a gray lifted off the page, with a lighter edge and a deeper shadow. */
+/* A dark banner is a mid gray lifted well off the page, with a lighter edge, a deeper shadow, light text
+   and a lighter timestamp. */
 :root[data-theme='dark'] .sb-banner {
-  background: var(--paper-hover);
+  background: var(--paper-active);
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 0 0 1px rgba(255, 255, 255, 0.08),
     0 1px 3px rgba(var(--shadow-color), 0.35),
     0 6px 18px rgba(var(--shadow-color), 0.4);
 }
-/* The app icon in miniature: a rounded tile with a faint edge around the cobalt brand mark, centered. */
+:root[data-theme='dark'] .sb-banner-time {
+  color: var(--ink-soft);
+}
+/* The app icon in miniature: a white rounded tile with a faint edge around the cobalt brand mark,
+   centered. Real banners show the notification sender's icon, which is fixed when it is packaged, so
+   the tile ignores both the theme and the App icon setting: fixed colors, the light theme's cobalt. */
 .sb-banner-icon {
   flex: none;
   display: flex;
@@ -1750,21 +1756,17 @@ body.sb-resizing .sb-pane {
   width: 32px;
   height: 32px;
   border-radius: 7.5px;
-  background: var(--paper-raised);
+  background: #ffffff;
   box-shadow:
-    0 0 0 0.5px rgba(var(--shadow-color), 0.14),
-    0 0.5px 1.5px rgba(var(--shadow-color), 0.1);
-}
-:root[data-theme='dark'] .sb-banner-icon {
-  background: var(--paper-sunken);
-  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+    0 0 0 0.5px rgba(0, 0, 0, 0.14),
+    0 0.5px 1.5px rgba(0, 0, 0, 0.1);
 }
 .sb-banner-icon-dot {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--live);
-  box-shadow: 0 0 0 3px var(--live-glow);
+  background: #1f5ae6;
+  box-shadow: 0 0 0 3px rgba(31, 90, 230, 0.22);
 }
 .sb-banner-text {
   flex: 1;
