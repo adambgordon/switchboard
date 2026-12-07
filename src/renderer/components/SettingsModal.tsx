@@ -50,8 +50,19 @@ const AGENT_OPTIONS: PopupOption<'none' | AgentKind>[] = [
 // The longer explanations, each behind its setting's ⓘ.
 const TABS_TIP =
   'Keep several conversations open at once in a tab strip, split the view into two panes, and open conversations in their own windows. Clicking a conversation previews it in a replaceable tab; double-clicking, resuming or typing in it keeps that tab. Turn this off to show one conversation at a time.'
+const TAB_OVERFLOW_TIP =
+  'When tabs don’t fit on one row, wrap them onto more rows or scroll the strip sideways.'
 const COPY_TIP =
-  'Preserves Markdown formatting inside broader selections. Exact component selections copy their content; copy buttons preserve complete formatting. Turn this off for plain text.'
+  'Markdown preserves formatting inside broader selections; Plain text copies the text as shown. Exact component selections copy their content, and copy buttons always preserve complete formatting.'
+
+/** The two copy formats, each with the key that copies in it: ⌘C for the chosen one, ⇧⌘C for the other. */
+function copyFormats(markdownCopy: boolean) {
+  const key = (chosen: boolean) => <kbd className="sb-kbd">{chosen ? '⌘C' : '⇧⌘C'}</kbd>
+  return [
+    { value: 'markdown' as const, label: 'Markdown', hint: key(markdownCopy) },
+    { value: 'plain' as const, label: 'Plain text', hint: key(!markdownCopy) }
+  ]
+}
 const AGENT_TIP = 'Preselects this agent when you start a new conversation with ⌘N or a folder’s pencil.'
 const LIVE_FIRST_TIP =
   'Turning this on moves live conversations above the rest. While it’s on, a conversation moves down when it stops.'
@@ -340,7 +351,7 @@ interface Props {
   onSetDotColor: (hex: string | null) => void
   /** Paint a color without persisting it, so the picker previews while it is being dragged. */
   onPreviewDotColor: (hex: string | null) => void
-  /** Set the Markdown-copy behavior (a toggle). */
+  /** Set the copy format (a radio list: Markdown or Plain text). */
   onSetMarkdownCopy: (value: boolean) => void
   /** Reopen the What's new dialog (Updates page). */
   onShowWhatsNew: () => void
@@ -534,10 +545,21 @@ export default function SettingsModal({
                     />
                   )}
                 </SettingRow>
-                <SettingRow label="Tabs and split view" tip={TABS_TIP}>
-                  {({ labelId }) => <Toggle checked={tabsEnabled} onChange={onSetTabsEnabled} labelledBy={labelId} />}
+                <SettingRow
+                  label="Tabs and split view"
+                  tip={TABS_TIP}
+                  caption="Open several conversations as tabs, side by side, or in their own windows."
+                >
+                  {({ labelId, captionId }) => (
+                    <Toggle
+                      checked={tabsEnabled}
+                      onChange={onSetTabsEnabled}
+                      labelledBy={labelId}
+                      describedBy={captionId}
+                    />
+                  )}
                 </SettingRow>
-                <SettingRow label="Tab overflow" disabled={!tabsEnabled}>
+                <SettingRow label="Tab overflow" tip={TAB_OVERFLOW_TIP} disabled={!tabsEnabled}>
                   {({ labelId }) => (
                     <RadioList
                       options={TAB_LAYOUTS}
@@ -615,21 +637,13 @@ export default function SettingsModal({
                       </div>
                     )}
                   </SettingRow>
-                  <SettingRow
-                    label="Copy as Markdown"
-                    tip={COPY_TIP}
-                    caption={
-                      <>
-                        <kbd className="sb-kbd">⇧⌘C</kbd> copies as {markdownCopy ? 'plain text' : 'Markdown'}.
-                      </>
-                    }
-                  >
-                    {({ labelId, captionId }) => (
-                      <Toggle
-                        checked={markdownCopy}
-                        onChange={onSetMarkdownCopy}
+                  <SettingRow label="Copy selections as" tip={COPY_TIP}>
+                    {({ labelId }) => (
+                      <RadioList
+                        options={copyFormats(markdownCopy)}
+                        value={markdownCopy ? 'markdown' : 'plain'}
+                        onChange={(format) => onSetMarkdownCopy(format === 'markdown')}
                         labelledBy={labelId}
-                        describedBy={captionId}
                       />
                     )}
                   </SettingRow>

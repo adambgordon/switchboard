@@ -217,7 +217,7 @@ function TableBlock({
   /** The table's exact markdown source (sliced via the hast node's position). Preferred over the DOM
    *  reconstruction because it preserves cell formatting / alignment that the rendered cells drop. */
   sourceMarkdown?: string
-  /** Read at click time — with "Copy as markdown" off, emit tab-separated cells, not a pipe table. */
+  /** Read at click time — with selections copied as plain text, emit tab-separated cells, not a pipe table. */
   copyCtxRef: CopyCtxRef
 }): ReactNode {
   const ref = useRef<HTMLTableElement>(null)

@@ -1712,34 +1712,36 @@ body.sb-resizing .sb-pane {
   flex-direction: column;
   gap: var(--s2);
 }
-/* The example banner, in the shape of a macOS banner: the app icon, a bold title with the time at its
-   right, then the body lines. Set in the system face, as macOS draws it. */
+/* The example banner, drawn to a macOS banner's proportions: a 32px icon tile centered against the
+   whole text block, 13px lines on a 16px pitch (bold title, regular body), the time at the title line's
+   right, and 12px of padding above and below the taller of icon and text, 13px at the sides. Set in the system face, as
+   macOS draws it. The corner radius is the banner's own, larger than any card in the app. */
 .sb-banner {
   flex: none;
-  width: 320px;
+  width: 344px;
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px 11px 10px;
+  align-items: center;
+  gap: 13px;
+  padding: 12px 13px;
   font-family: var(--font-keys);
   background: var(--paper-raised);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-lg);
+  border-radius: 18px;
   box-shadow:
-    0 1px 2px rgba(var(--shadow-color), 0.08),
-    0 4px 14px rgba(var(--shadow-color), 0.1);
+    0 0 0 1px rgba(var(--shadow-color), 0.07),
+    0 1px 3px rgba(var(--shadow-color), 0.06),
+    0 6px 18px rgba(var(--shadow-color), 0.08);
   cursor: default;
   user-select: none;
 }
-/* Dark banners sit lighter than the page, as macOS draws them, and a dark shadow needs more alpha. */
+/* A dark banner is a gray lifted off the page, with a lighter edge and a deeper shadow. */
 :root[data-theme='dark'] .sb-banner {
   background: var(--paper-hover);
   box-shadow:
-    0 1px 2px rgba(var(--shadow-color), 0.4),
-    0 4px 14px rgba(var(--shadow-color), 0.45);
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 1px 3px rgba(var(--shadow-color), 0.35),
+    0 6px 18px rgba(var(--shadow-color), 0.4);
 }
-/* The app icon in miniature: a paper squircle around the cobalt brand mark, dark in the dark theme as
-   the dark Dock icon is. */
+/* The app icon in miniature: a rounded tile with a faint edge around the cobalt brand mark, centered. */
 .sb-banner-icon {
   flex: none;
   display: flex;
@@ -1747,28 +1749,31 @@ body.sb-resizing .sb-pane {
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: 7.5px;
   background: var(--paper-raised);
-  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  box-shadow:
+    0 0 0 0.5px rgba(var(--shadow-color), 0.14),
+    0 0.5px 1.5px rgba(var(--shadow-color), 0.1);
 }
 :root[data-theme='dark'] .sb-banner-icon {
   background: var(--paper-sunken);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12);
 }
 .sb-banner-icon-dot {
-  width: 9px;
-  height: 9px;
+  width: 12px;
+  height: 12px;
   border-radius: 50%;
   background: var(--live);
-  box-shadow: 0 0 0 3.5px var(--live-glow);
+  box-shadow: 0 0 0 3px var(--live-glow);
 }
 .sb-banner-text {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding-top: 1px;
+  font-size: var(--text-base);
+  line-height: 16px;
+  color: var(--ink);
 }
 .sb-banner-head {
   display: flex;
@@ -1779,9 +1784,7 @@ body.sb-resizing .sb-pane {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--text-base);
   font-weight: 600;
-  color: var(--ink);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1791,8 +1794,5 @@ body.sb-resizing .sb-pane {
   color: var(--ink-faint);
 }
 .sb-banner-body {
-  font-size: var(--text-base);
-  line-height: 1.3;
-  color: var(--ink-soft);
   overflow-wrap: anywhere;
 }
