@@ -52,7 +52,7 @@ const TABS_TIP =
 const TAB_OVERFLOW_TIP =
   'When tabs don’t fit on one row, wrap them onto more rows or scroll the strip sideways.'
 const COPY_TIP =
-  'Markdown preserves formatting inside broader selections; Plain text copies the text as shown. Exact component selections copy their content, and copy buttons always preserve complete formatting.'
+  'Markdown preserves formatting inside broader selections; Plain text copies the text as shown. Exact component selections copy their content, and copy buttons copy their complete content in the chosen format.'
 
 const COPY_FORMATS: PopupOption<'markdown' | 'plain'>[] = [
   { value: 'markdown', label: 'Markdown' },
