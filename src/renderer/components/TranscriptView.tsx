@@ -67,7 +67,7 @@ interface TranscriptViewProps {
   searchActiveIndex?: number
   /** Reports the live match count back up for the n/total readout. */
   onSearchCount?: (n: number) => void
-  /** Preserve eligible Markdown formatting in selections. Preferences → Application; default on. */
+  /** Preserve eligible Markdown formatting in selections. Preferences → General; default on. */
   markdownCopy?: boolean
 }
 

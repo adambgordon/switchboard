@@ -114,7 +114,7 @@ interface Props {
   onFindActivate: () => void
   /** Toggle the find bar from the pane-header magnifier. */
   onFindToggle: () => void
-  /** Preferences → Application: copy Formatted-view selections as Markdown rather than rendered text. */
+  /** Preferences → General: copy Formatted-view selections as Markdown rather than rendered text. */
   markdownCopy: boolean
   /** The active tab is a new-conversation chooser: it fills the pane, with no conversation header. */
   chooser?: ReactNode

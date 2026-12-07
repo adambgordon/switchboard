@@ -22,7 +22,7 @@ export interface Updates {
   /** This copy can rebuild itself (its source clone is findable). */
   canSelfUpdate: boolean
   attention: UpdateAttention
-  /** Drives the attention dot on the gear + the Application nav row. */
+  /** Drives the attention dot on the gear + the Updates nav row. */
   needsAttention: boolean
   runCheck: () => Promise<void>
   /** Try again: start the background build now. */

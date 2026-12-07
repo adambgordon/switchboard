@@ -77,12 +77,13 @@ interface NavItem {
   Icon: (p: { size?: number }) => ReactNode
 }
 
-// Three sections under hairlines, each alphabetical: the settings pages, the reference pages, then
-// Beta Features on its own.
+// Three sections under hairlines: the settings pages (General first, the rest alphabetical), the
+// reference pages (alphabetical), then Beta Features on its own. The `application` page is labeled
+// General.
 const NAV: NavItem[][] = [
   [
+    { page: 'application', label: 'General', Icon: AppWindow },
     { page: 'appearance', label: 'Appearance', Icon: Palette },
-    { page: 'application', label: 'Application', Icon: AppWindow },
     { page: 'notifications', label: 'Notifications', Icon: Bell },
     { page: 'updates', label: 'Updates', Icon: ArrowDownCircle }
   ],
@@ -354,11 +355,11 @@ interface Props {
 }
 
 /**
- * The Preferences modal — a left nav over the shared scrim+card, in three alphabetical sections split
- * by hairlines: the settings pages (Appearance / Application / Notifications / Updates), the reference
- * pages (FAQ / Keyboard Shortcuts), then Beta Features on its own. Appearance holds the app theme, dock
- * icon, sidebar density and the tabs / split / windows setting with its tab overflow; Application holds
- * the live-session cap, Markdown copy and the new-conversation default agent; Beta Features holds
+ * The Preferences modal — a left nav over the shared scrim+card, in three sections split by
+ * hairlines: the settings pages (General / Appearance / Notifications / Updates), the reference pages
+ * (FAQ / Keyboard Shortcuts), then Beta Features on its own. The page id `application` is labeled
+ * General. Appearance holds the app theme, dock icon, sidebar density and the tabs / split / windows
+ * setting with its tab overflow; General holds the live-session cap, Markdown copy and the new-conversation default agent; Beta Features holds
  * moving stopped conversations down and the liveness dot color; Notifications holds the banner choices;
  * Updates holds the update check and What's new. Settings are rows (see `SettingRow`): label on the
  * left, control on the right, longer explanations behind an ⓘ. Open it to a specific page via `page`

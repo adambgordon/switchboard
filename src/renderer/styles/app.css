@@ -333,7 +333,7 @@ body.sb-resizing .sb-pane {
 /* Attention dot — a small NEUTRAL ink dot marking "the app isn't up to date" (update available, or
    downloaded-but-not-relaunched). Neutral by design: the two-accent invariant reserves cobalt for
    "alive" and red for "destructive", and the Updates surface stays grayscale. Shown on the title-bar
-   gear and the Application nav row. */
+   gear and the Updates nav row. */
 .sb-attn-dot {
   position: absolute;
   width: 6px;
