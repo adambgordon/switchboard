@@ -54,7 +54,7 @@ function Deck({
         return [
           {
             icon: <Bell size={ICON} />,
-            title: 'Notifications',
+            title: 'Desktop notifications',
             body: (
               <>
                 Get a macOS banner when a conversation needs your input or finishes its turn. Choose
