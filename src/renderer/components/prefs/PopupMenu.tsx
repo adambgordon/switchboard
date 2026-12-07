@@ -12,6 +12,7 @@ interface Props<T> {
   value: T
   onChange: (value: T) => void
   labelledBy: string
+  describedBy?: string
   disabled?: boolean
   /** Explains a disabled menu on hover. It hangs on the wrapper, since the disabled button passes
    *  the pointer through to it. */
@@ -27,7 +28,15 @@ const MARGIN = 8
  * context menus. The list owns the keyboard while open — the arrows move, Enter or Space chooses, and
  * Esc closes the list alone, never the dialog around it.
  */
-export function PopupMenu<T extends string>({ options, value, onChange, labelledBy, disabled, disabledTip }: Props<T>) {
+export function PopupMenu<T extends string>({
+  options,
+  value,
+  onChange,
+  labelledBy,
+  describedBy,
+  disabled,
+  disabledTip
+}: Props<T>) {
   const id = useId()
   const buttonRef = useRef<HTMLButtonElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -65,7 +74,9 @@ export function PopupMenu<T extends string>({ options, value, onChange, labelled
     setPlace({
       top: fitsBelow ? button.bottom + GAP : Math.max(MARGIN, button.top - GAP - list.height),
       left: Math.max(MARGIN, Math.min(button.right - width, window.innerWidth - MARGIN - width)),
-      minWidth: button.width
+      // The width it was placed with: the menu's own CSS minimum can exceed the button, and a smaller
+      // inline minimum would let the list shrink away from the button's right edge.
+      minWidth: width
     })
   }, [open])
   // Focus waits for the placement: a list still hidden for measuring cannot take it.
@@ -144,6 +155,7 @@ export function PopupMenu<T extends string>({ options, value, onChange, labelled
         aria-expanded={open}
         aria-controls={open ? `${id}list` : undefined}
         aria-labelledby={`${labelledBy} ${id}value`}
+        aria-describedby={describedBy}
         disabled={disabled}
         onClick={() => (open ? close(false) : show(selected))}
         onKeyDown={onButtonKey}
