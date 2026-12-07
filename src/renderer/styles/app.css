@@ -766,11 +766,12 @@ body.sb-resizing .sb-pane {
   justify-content: center;
 }
 
-/* ---- App page: the default-folder setting (toggle on-state is INK, never cobalt — cobalt is
-   liveness-only, the two-accent invariant) ---- */
-/* Each setting stacks vertically: title → widget → description, all left-aligned. The title and
-   description span the full dialog width (wrapping only at its right edge); the inline widgets
-   (segmented control, slider) sit at their natural width, left-aligned via align-self below. */
+/* ---- Preferences settings (a toggle's on-state is INK, never cobalt — cobalt is liveness-only, the
+   two-accent invariant) ---- */
+/* A setting is a row by default (.sb-setting-row, from SettingRow): label and caption on the left, the
+   control on the right, as in macOS System Settings. A control too wide for that (Updates, the slider,
+   the color picker) stacks instead: title → widget → description, all left-aligned, the widget at its
+   natural width via align-self below. */
 .sb-setting {
   display: flex;
   flex-direction: column;
@@ -784,16 +785,19 @@ body.sb-resizing .sb-pane {
    + pad. */
 .sb-page-appearance .sb-modal-group,
 .sb-page-application .sb-modal-group,
+.sb-page-notifications .sb-modal-group,
 .sb-page-beta .sb-modal-group {
   margin-top: 0;
 }
 .sb-page-appearance .sb-modal-group:first-child .sb-setting:first-child,
 .sb-page-application .sb-modal-group:first-child .sb-setting:first-child,
+.sb-page-notifications .sb-modal-group:first-child .sb-setting:first-child,
 .sb-page-beta .sb-modal-group:first-child .sb-setting:first-child {
   padding-top: 0;
 }
 .sb-page-appearance .sb-modal-group:last-child .sb-setting:last-child,
 .sb-page-application .sb-modal-group:last-child .sb-setting:last-child,
+.sb-page-notifications .sb-modal-group:last-child .sb-setting:last-child,
 .sb-page-beta .sb-modal-group:last-child .sb-setting:last-child {
   padding-bottom: 0;
   border-bottom: none;
@@ -814,14 +818,35 @@ body.sb-resizing .sb-pane {
   align-self: flex-start;
 }
 .sb-setting-title {
-  font-size: var(--text-md);
+  font-size: var(--text-base);
   font-weight: 600;
   color: var(--ink);
 }
-.sb-setting[aria-disabled='true'] > .sb-setting-title {
+.sb-setting-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s5);
+}
+.sb-setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sb-setting-control {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+/* A setting that applies only while the one above it is on sits indented under it. */
+.sb-setting-nested .sb-setting-text {
+  padding-left: var(--s4);
+}
+.sb-setting[aria-disabled='true'] .sb-setting-title {
   color: var(--ink-faint);
 }
-.sb-setting[aria-disabled='true'] > .sb-seg {
+.sb-setting[aria-disabled='true'] .sb-seg {
   opacity: 0.45;
 }
 /* Dim the control as one unit, including its selected segment; keep the explanation legible. */
@@ -853,45 +878,12 @@ body.sb-resizing .sb-pane {
   flex-shrink: 0;
   color: var(--ink-faint);
 }
-.sb-notification-row,
 .sb-notification-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: var(--s2);
-}
-.sb-notification-row {
-  justify-content: space-between;
-}
-.sb-notification-row,
-.sb-notification-label {
-  font-size: var(--text-sm);
-  font-weight: 600;
-  color: var(--ink);
-}
-.sb-notification-label {
-  margin-top: var(--s2);
-}
-.sb-notification-choices {
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-.sb-notification-choices .sb-seg-btn {
-  position: relative;
-  cursor: pointer;
-}
-.sb-notification-choices input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: inherit;
-}
-.sb-notification-choices .sb-seg-btn:has(input:focus-visible) {
-  outline: 2px solid var(--ink);
-  outline-offset: 1px;
 }
 .sb-notification-status:empty {
   display: none;
@@ -926,11 +918,6 @@ body.sb-resizing .sb-pane {
 .sb-setting-btn:disabled {
   color: var(--ink-faint);
   cursor: default;
-}
-
-/* A lone button in a setting sits at its natural width, like the segmented controls. */
-.sb-setting-btn-start {
-  align-self: flex-start;
 }
 
 /* --- What's new (WhatsNewModal.tsx): one slide per feature, Back / dots / Next below --- */
@@ -1508,4 +1495,285 @@ body.sb-resizing .sb-pane {
   height: 0;
   margin: 4px 6px;
   border-top: 1px solid var(--rule);
+}
+
+/* ---- Preferences controls (components/prefs/) — all neutral: ink, paper and rule, never cobalt ---- */
+
+/* Hidden from sight, kept for assistive technology (an ⓘ's explanation). */
+.sb-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Toggle: a gray track with a hairline when off, an ink track when on. The knob is the page's own
+   paper when on, so it reads as a hole in the ink; in dark the off knob is lifted to a mid gray, since
+   the page's paper would vanish into the dark track. */
+.sb-toggle {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  height: 16px;
+  padding: 0;
+  border-radius: var(--r-pill);
+  background: var(--paper-active);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+.sb-toggle:not(:disabled):hover {
+  box-shadow: inset 0 0 0 1px var(--ink-ghost);
+}
+.sb-toggle[aria-checked='true'],
+.sb-toggle[aria-checked='true']:not(:disabled):hover {
+  background: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.sb-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sb-toggle-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--paper-raised);
+  box-shadow: 0 1px 2px rgba(var(--shadow-color), 0.25);
+  transition:
+    transform var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+:root[data-theme='dark'] .sb-toggle-knob {
+  background: var(--ink-faint);
+}
+.sb-toggle[aria-checked='true'] .sb-toggle-knob,
+:root[data-theme='dark'] .sb-toggle[aria-checked='true'] .sb-toggle-knob {
+  transform: translateX(12px);
+  background: var(--paper-pane);
+}
+
+/* Pop-up menu: a settings button showing the current choice, over a list drawn as a context menu. */
+.sb-popup-wrap {
+  display: inline-flex;
+}
+.sb-popup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 148px;
+  padding: 4px 8px 4px 9px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--btn);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-sm);
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.sb-popup:not(:disabled):hover,
+.sb-popup[aria-expanded='true'] {
+  background: var(--btn-hover);
+  border-color: var(--ink-ghost);
+}
+.sb-popup-value {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+}
+.sb-popup-chevron {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+}
+/* Locked (fewer than two agents installed): the forced choice stays legible, the chevron fades, and the
+   pointer passes through to the wrapper so its explanation shows. */
+.sb-popup:disabled {
+  pointer-events: none;
+  color: var(--ink-soft);
+}
+.sb-popup:disabled .sb-popup-chevron {
+  opacity: 0.4;
+}
+/* Holds the icon column for a choice without one, so every label starts in the same place. */
+.sb-popup-icon-blank {
+  flex-shrink: 0;
+  width: 13px;
+  height: 13px;
+}
+.sb-popup-menu {
+  cursor: default;
+  user-select: none;
+}
+.sb-popup-menu:focus-visible {
+  outline: none;
+}
+/* The pointer and the arrow keys share one highlight, so it is drawn from the active item alone. */
+.sb-popup-option:hover {
+  background: none;
+  color: var(--ink-soft);
+}
+.sb-popup-option.active {
+  background: var(--raised-hover);
+  color: var(--ink);
+}
+.sb-popup-label {
+  flex: 1;
+  white-space: nowrap;
+}
+.sb-popup-check {
+  display: inline-flex;
+  width: 13px;
+  margin-left: 14px;
+  color: var(--ink);
+}
+
+/* Radio list: native radios, drawn as an ink disc with the paper showing through at its center. */
+.sb-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  margin: 2px 0;
+  padding: 0;
+  border: 0;
+}
+.sb-radio {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  cursor: default;
+  user-select: none;
+}
+.sb-radio input {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border-radius: 50%;
+  background: var(--paper-raised);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  -webkit-appearance: none;
+  appearance: none;
+  transition: box-shadow var(--dur-fast) var(--ease);
+}
+.sb-radio input:not(:checked):hover {
+  box-shadow: inset 0 0 0 1px var(--ink-ghost);
+}
+.sb-radio input:checked {
+  box-shadow: inset 0 0 0 4.5px var(--ink);
+}
+.sb-radio input:focus-visible {
+  border-radius: 50%;
+}
+
+/* Banner detail: the choices on the left, the example banner they produce on the right. */
+.sb-banner-setting {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--s5);
+}
+.sb-banner-choice {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+/* The example banner, in the shape of a macOS banner: the app icon, a bold title with the time at its
+   right, then the body lines. Set in the system face, as macOS draws it. */
+.sb-banner {
+  flex: none;
+  width: 320px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px 11px 10px;
+  font-family: var(--font-keys);
+  background: var(--paper-sunken);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-lg);
+  box-shadow:
+    0 1px 2px rgba(var(--shadow-color), 0.08),
+    0 4px 14px rgba(var(--shadow-color), 0.1);
+  cursor: default;
+  user-select: none;
+}
+/* Dark banners sit lighter than the page, as macOS draws them, and a dark shadow needs more alpha. */
+:root[data-theme='dark'] .sb-banner {
+  background: var(--paper-hover);
+  box-shadow:
+    0 1px 2px rgba(var(--shadow-color), 0.4),
+    0 4px 14px rgba(var(--shadow-color), 0.45);
+}
+/* The app icon in miniature: a paper squircle around the cobalt brand mark, dark in the dark theme as
+   the dark Dock icon is. */
+.sb-banner-icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--paper-raised);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+:root[data-theme='dark'] .sb-banner-icon {
+  background: var(--paper-sunken);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+.sb-banner-icon-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 0 3.5px var(--live-glow);
+}
+.sb-banner-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 1px;
+}
+.sb-banner-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+}
+.sb-banner-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sb-banner-time {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+}
+.sb-banner-body {
+  font-size: var(--text-base);
+  line-height: 1.3;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
 }
