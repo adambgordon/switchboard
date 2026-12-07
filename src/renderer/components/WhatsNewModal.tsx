@@ -50,6 +50,20 @@ function Deck({
 
   const slidesOf = (release: WhatsNewRelease): Omit<Slide, 'release'>[] => {
     switch (release) {
+      case 'whatsNew:5':
+        return [
+          {
+            icon: <Bell size={ICON} />,
+            title: 'Notifications',
+            body: (
+              <>
+                Get a macOS banner when a conversation needs your input or finishes its turn, unless
+                you’re already looking at it. Click a banner to jump straight to the conversation. Choose
+                which banners you get and how much they show in Preferences → Notifications.
+              </>
+            )
+          }
+        ]
       case 'whatsNew:4':
         return [
           {
