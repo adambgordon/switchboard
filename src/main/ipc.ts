@@ -52,7 +52,7 @@ import {
 import { transferPty } from './pty/transfer'
 import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
-import { extractMeta, parseTranscript, readLatestPermissionMode } from './sessions/parser'
+import { extractMeta, parseTranscript, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
 import { extractCodexMeta, parseCodexTranscript, resolveCodexFile } from './sessions/codexParser'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
@@ -1069,13 +1069,15 @@ export function registerIpc(): void {
   // The spawning window owns the terminal it started. That is the only implicit assignment; every
   // later move is an explicit claim.
   ipcMain.handle(IPC.ptyResume, async (e, sessionId: string, cwd: string, agent: AgentKind, title?: string) => {
-    await conversationIndex.get()
+    const { groups } = await conversationIndex.get()
     if (isHidden(sessionId)) throw new Error('This conversation is hidden')
-    // Read fresh from the transcript rather than the meta cache, which can serve a stale mode.
+    // Read at resume time: the session may have changed mode since it was last indexed.
     let permissionMode: string | null = null
     if (agent === 'claude') {
-      const file = await resolveSessionFile(sessionId)
-      permissionMode = file ? await readLatestPermissionMode(file) : null
+      permissionMode = await resumePermissionMode(groups, sessionId, async () => {
+        const file = await resolveSessionFile(sessionId)
+        return file ? readLatestPermissionMode(file) : null
+      })
       if (isHidden(sessionId)) throw new Error('This conversation is hidden')
     }
     const existing = mgr!.findBySession(sessionId)

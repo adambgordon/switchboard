@@ -173,11 +173,11 @@ describe('PtyManager Codex identity probing', () => {
     m.killAll()
   })
 
-  it('boots a resumed Claude terminal with the permission mode it was given', () => {
-    const live = mgr.resume(S1, CWD, 'claude', 'T', undefined, 'plan')
+  it.each(['default', 'plan'])('boots a resumed Claude terminal with the %s mode it was given', (mode) => {
+    const live = mgr.resume(S1, CWD, 'claude', 'T', undefined, mode)
     ptyPids.feeds[0]('$ ')
     mgr.resize(live.ptyId, 100, 40)
-    expect(ptyPids.writes).toEqual([{ index: 0, data: `\x05\x15claude --resume ${S1} --permission-mode plan\r` }])
+    expect(ptyPids.writes).toEqual([{ index: 0, data: `\x05\x15claude --resume ${S1} --permission-mode ${mode}\r` }])
   })
 
   describe('repaint', () => {

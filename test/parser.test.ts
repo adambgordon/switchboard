@@ -10,10 +10,11 @@ import {
   latestPermissionMode,
   parseTranscript,
   readLatestPermissionMode,
+  resumePermissionMode,
   toPreview
 } from '../src/main/sessions/parser'
 import { countConversationalMessages } from '../src/shared/messageCount'
-import type { TranscriptBlock } from '../src/shared/types'
+import type { ConversationGroup, ConversationMeta, TranscriptBlock } from '../src/shared/types'
 
 /** Base for vitest temp dirs. */
 const TMP_BASE = tmpdir()
@@ -1378,6 +1379,15 @@ describe('latestPermissionMode', () => {
     expect(latestPermissionMode(jsonl([userRow('default'), modeRow('plan')]))).toBe('plan')
   })
 
+  it('ignores a mode on a row that is neither a mode row nor a user row', () => {
+    const assistant = { type: 'assistant', permissionMode: 'default', message: { role: 'assistant', content: 'ok' } }
+    expect(latestPermissionMode(jsonl([userRow('plan'), assistant]))).toBe('plan')
+  })
+
+  it('reads a last line with no trailing newline', () => {
+    expect(latestPermissionMode(jsonl([userRow('default')]) + JSON.stringify(modeRow('plan')))).toBe('plan')
+  })
+
   it('returns the latest mode as written, even one that maps to no resume flag', () => {
     expect(latestPermissionMode(jsonl([modeRow('default'), userRow('acceptEdits')]))).toBe('acceptEdits')
   })
@@ -1404,8 +1414,30 @@ describe('latestPermissionMode', () => {
 
   it('reads a transcript file, and resolves null for a missing one', async () => {
     const fp = path.join(tmpDir, `${randomUUID()}.jsonl`)
-    await writeFile(fp, jsonl([userRow('default'), modeRow('plan')]))
+    // A row still being written ends the file mid-record; the last complete row still counts.
+    await writeFile(fp, jsonl([userRow('default'), modeRow('plan')]) + '{"type":"permission-mode","permissionMode":"acc')
     expect(await readLatestPermissionMode(fp)).toBe('plan')
     expect(await readLatestPermissionMode(path.join(tmpDir, 'missing.jsonl'))).toBeNull()
+  })
+})
+
+describe('resumePermissionMode', () => {
+  const FG = '11111111-1111-4111-8111-111111111111'
+  const BG = '22222222-2222-4222-8222-222222222222'
+  // Adjacent rows in one group, so a lookup that ignores the id, or checks any row, gets one wrong.
+  const groups = [
+    { cwd: CWD, conversations: [{ sessionId: FG } as ConversationMeta, { sessionId: BG, sessionKind: 'bg' } as ConversationMeta] }
+  ] as ConversationGroup[]
+
+  it('reads the mode of a foreground session', async () => {
+    const reads: number[] = []
+    expect(await resumePermissionMode(groups, FG, async () => { reads.push(1); return 'plan' })).toBe('plan')
+    expect(reads).toHaveLength(1)
+  })
+
+  it('passes no mode for a background session, without reading its transcript', async () => {
+    const reads: number[] = []
+    expect(await resumePermissionMode(groups, BG, async () => { reads.push(1); return 'plan' })).toBeNull()
+    expect(reads).toHaveLength(0)
   })
 })
