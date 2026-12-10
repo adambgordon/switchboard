@@ -755,3 +755,33 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
     provisional: false
   }
 }
+
+/**
+ * The permission mode the session last recorded, as written, or null when it recorded none. Claude
+ * Code writes it on `permission-mode` rows and on main-chain user rows, and the later row wins
+ * whichever kind it is. A sidechain row carries a subagent's mode, not the session's, so it is
+ * skipped. The structured top-level field is read, never a substring, because message text can
+ * quote it.
+ */
+export function latestPermissionMode(text: string): string | null {
+  let mode: string | null = null
+  for (const line of splitLines(text)) {
+    if (!line.includes('"permissionMode"')) continue
+    const obj = parseLine(line)
+    if (!obj) continue
+    const recordsMode = obj.type === 'permission-mode' || (obj.type === 'user' && obj.isSidechain !== true)
+    if (recordsMode && typeof obj.permissionMode === 'string' && obj.permissionMode.length > 0) {
+      mode = obj.permissionMode
+    }
+  }
+  return mode
+}
+
+/** `latestPermissionMode` of a transcript file, or null when the file can't be read. */
+export async function readLatestPermissionMode(filePath: string): Promise<string | null> {
+  try {
+    return latestPermissionMode(await readFile(filePath, 'utf8'))
+  } catch {
+    return null
+  }
+}

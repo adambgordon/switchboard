@@ -3,7 +3,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { cleanTitle, extractMeta, extractTurnState, parseTranscript, toPreview } from '../src/main/sessions/parser'
+import {
+  cleanTitle,
+  extractMeta,
+  extractTurnState,
+  latestPermissionMode,
+  parseTranscript,
+  readLatestPermissionMode,
+  toPreview
+} from '../src/main/sessions/parser'
 import { countConversationalMessages } from '../src/shared/messageCount'
 import type { TranscriptBlock } from '../src/shared/types'
 
@@ -1344,5 +1352,60 @@ describe('extractMeta — size / model / tokens / first-activity', () => {
     expect(m?.model).toBeNull()
     expect(m?.outputTokens).toBe(0)
     expect(m?.inputTokens).toBe(0)
+  })
+})
+
+describe('latestPermissionMode', () => {
+  const modeRow = (permissionMode: unknown) => ({ type: 'permission-mode', permissionMode, sessionId: SESSION_ID })
+  const userRow = (permissionMode?: unknown, extra: Record<string, unknown> = {}) => ({
+    type: 'user',
+    isSidechain: false,
+    cwd: CWD,
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    message: { role: 'user', content: 'Continue' },
+    ...extra
+  })
+
+  it('reads a mode recorded only on a user row', () => {
+    expect(latestPermissionMode(jsonl([userRow('plan')]))).toBe('plan')
+  })
+
+  it('lets a later user row supersede an earlier mode row', () => {
+    expect(latestPermissionMode(jsonl([modeRow('plan'), userRow('default')]))).toBe('default')
+  })
+
+  it('lets a later mode row supersede an earlier user row', () => {
+    expect(latestPermissionMode(jsonl([userRow('default'), modeRow('plan')]))).toBe('plan')
+  })
+
+  it('returns the latest mode as written, even one that maps to no resume flag', () => {
+    expect(latestPermissionMode(jsonl([modeRow('default'), userRow('acceptEdits')]))).toBe('acceptEdits')
+  })
+
+  it('skips a mode that is empty or not a string', () => {
+    expect(latestPermissionMode(jsonl([modeRow('plan'), modeRow(7), modeRow('')]))).toBe('plan')
+  })
+
+  it('returns null when no row records a mode', () => {
+    expect(latestPermissionMode(jsonl([userRow(), { type: 'assistant', message: { role: 'assistant', content: 'ok' } }]))).toBeNull()
+  })
+
+  it.each([
+    ['quoted in message text', userRow(undefined, { message: { role: 'user', content: 'set "permissionMode":"plan"' } })],
+    ['nested below the top level', userRow(undefined, { toolUseResult: { permissionMode: 'plan' } })]
+  ])('ignores a mode %s', (_where, row) => {
+    expect(latestPermissionMode(jsonl([row]))).toBeNull()
+  })
+
+  it('ignores a mode on a sidechain user row', () => {
+    const sidechain = userRow('acceptEdits', { isSidechain: true })
+    expect(latestPermissionMode(jsonl([modeRow('plan'), sidechain]))).toBe('plan')
+  })
+
+  it('reads a transcript file, and resolves null for a missing one', async () => {
+    const fp = path.join(tmpDir, `${randomUUID()}.jsonl`)
+    await writeFile(fp, jsonl([userRow('default'), modeRow('plan')]))
+    expect(await readLatestPermissionMode(fp)).toBe('plan')
+    expect(await readLatestPermissionMode(path.join(tmpDir, 'missing.jsonl'))).toBeNull()
   })
 })
