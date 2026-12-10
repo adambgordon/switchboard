@@ -20,6 +20,22 @@ describe('bootCommandFor', () => {
   it('claude resume uses --resume', () => {
     expect(bootCommandFor('claude', 'resume', ID)).toBe(`claude --resume ${ID}`)
   })
+  it.each(['default', 'manual', 'plan'])('claude resume passes back a recorded %s mode', (mode) => {
+    expect(bootCommandFor('claude', 'resume', ID, mode)).toBe(`claude --resume ${ID} --permission-mode ${mode}`)
+  })
+  it.each(['acceptEdits', 'auto', 'dontAsk', 'bypassPermissions', '__proto__', 'constructor', 'plan; touch x', 'plan ', '', null, undefined])(
+    'claude resume passes no mode for %j',
+    (mode) => {
+      expect(bootCommandFor('claude', 'resume', ID, mode)).toBe(`claude --resume ${ID}`)
+    }
+  )
+  it('claude new ignores a recorded mode', () => {
+    expect(bootCommandFor('claude', 'new', ID, 'plan')).toBe(`claude --session-id ${ID}`)
+  })
+  it('codex ignores a recorded mode', () => {
+    expect(bootCommandFor('codex', 'resume', ID, 'plan')).toBe(`${CODEX} resume ${ID}`)
+    expect(bootCommandFor('codex', 'new', ID, 'plan')).toBe(CODEX)
+  })
   it('codex new caps terminal history replay without assigning an id', () => {
     expect(bootCommandFor('codex', 'new', ID)).toBe(CODEX)
   })
@@ -127,5 +143,9 @@ describe('bootPayloadFor', () => {
     // (`claude --session-id <id>claude --resume <id>`), and claude rejects the combination.
     // The leading Ctrl-U kills anything already on the line, so it can never prefix our command.
     expect(bootPayloadFor('claude', 'resume', ID)).toBe(`\x05\x15claude --resume ${ID}\r`)
+  })
+
+  it('types the recorded mode into the payload', () => {
+    expect(bootPayloadFor('claude', 'resume', ID, 'plan')).toBe(`\x05\x15claude --resume ${ID} --permission-mode plan\r`)
   })
 })
