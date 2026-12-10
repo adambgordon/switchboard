@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type RefObject
 } from 'react'
-import type { ConversationMenuAction, ConversationMeta, PtyState, Transcript } from '@shared/types'
+import type { ConversationMenuAction, ConversationMeta, LiveState, PtyState, Transcript } from '@shared/types'
 import PaneHeader from './PaneHeader'
 import TabStrip, { type TabConversationCommand, type TabDescriptor } from './TabStrip'
 import TranscriptView, { type TranscriptScrollState } from './TranscriptView'
@@ -116,6 +116,8 @@ interface Props {
   onFindToggle: () => void
   /** Preferences → General: copy Formatted-view selections as Markdown rather than rendered text. */
   markdownCopy: boolean
+  /** The conversation's live state, as its dot shows it, for the Formatted view's live progress. */
+  liveState?: LiveState | null
   /** The active tab is a new-conversation chooser: it fills the pane, with no conversation header. */
   chooser?: ReactNode
 }
@@ -226,6 +228,7 @@ export default function MainPane(props: Props) {
     onFindActivate,
     onFindToggle,
     markdownCopy,
+    liveState = null,
     chooser
   } = props
   const onPaneFocusRef = useRef(onPaneFocus)
@@ -451,6 +454,7 @@ export default function MainPane(props: Props) {
                 searchActiveIndex={activeIndex}
                 onSearchCount={setMatchCount}
                 markdownCopy={markdownCopy}
+                liveState={liveState}
               />
             </div>
           ) : (

@@ -33,7 +33,7 @@ function collectRanges(root: HTMLElement, query: string): Range[] {
       if (node instanceof Element) {
         // Reject the whole subtree, including expanded tools, so large tool outputs are never
         // searched. Hidden LaTeX source stays excluded to avoid invisible/duplicate formula hits.
-        return node.matches('.tool-run, .transcript-foot, .transcript-loading, .md-math-tex')
+        return node.matches('.tool-run, .transcript-working, .transcript-foot, .transcript-loading, .md-math-tex')
           ? NodeFilter.FILTER_REJECT
           : NodeFilter.FILTER_SKIP
       }

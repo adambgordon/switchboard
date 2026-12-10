@@ -2886,6 +2886,7 @@ export default function App() {
                   onFindActivate={onFindActivate}
                   onFindToggle={toggleFind}
                   markdownCopy={markdownCopy}
+                  liveState={v.meta && v.id ? liveStateFor(v.pty, v.meta, v.id) : null}
                   chooser={
                     v.chooser && (
                       <ChooserView

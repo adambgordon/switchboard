@@ -19,7 +19,9 @@ import type {
   MessageRole,
   Transcript,
   TranscriptBlock,
-  TranscriptMessage
+  TranscriptMessage,
+  TranscriptTail,
+  TranscriptTailKind
 } from '../../shared/types'
 import { isConversationalMessage } from '../../shared/messageCount'
 import { claudeBlockingTool, claudeNotificationEvent } from './notificationEvent'
@@ -256,46 +258,67 @@ export function resolveTitle(sources: TitleSources): string {
 }
 
 /**
- * Parse a full transcript: build the ordered list of user/assistant messages
- * with normalized blocks, plus the resolved title and the cwd from the file.
- * Tolerant of malformed lines (they are skipped); file-read errors propagate to the loader.
+ * An append-only transcript parse: lines are fed in file order, messages accumulate, and the rest of
+ * the transcript is read off at any point. A full parse is "feed every line", so a transcript read
+ * incrementally and one read whole come out of the same code. `feed` answers `'reset'` when a line
+ * changes how earlier lines read, so the caller must start over from the top of the file.
  */
-export async function parseTranscript(filePath: string): Promise<Transcript> {
-  const sessionId = basename(filePath, '.jsonl')
-  const text = await readFile(filePath, 'utf8')
+export interface TranscriptFold {
+  feed(obj: Record<string, unknown>): 'reset' | void
+  readonly messages: readonly TranscriptMessage[]
+  snapshot(): Omit<Transcript, 'messages'>
+}
 
+/** Parse one line as a JSON object, or null when it is not one. Shared with the tail reader. */
+export function parseTranscriptLine(line: string): Record<string, unknown> | null {
+  return parseLine(line)
+}
+
+/** The kind of a main-chain message line, for {@link Transcript.tail}. Thinking-only lines count. */
+function claudeTailKind(role: MessageRole, msg: Record<string, unknown>, userKind: TranscriptMessage['userKind']): TranscriptTailKind {
+  if (role === 'user') return userKind === 'human' ? 'human' : userKind === 'tool_result' ? 'tool' : 'other'
+  const content = msg.content
+  if (typeof content === 'string') return content.length > 0 ? 'text' : 'other'
+  if (!Array.isArray(content)) return 'other'
+  const types = content.map((b) => (b && typeof b === 'object' ? (b as Record<string, unknown>).type : undefined))
+  if (types.includes('tool_use')) return 'tool'
+  if (types.includes('text') || types.includes('image')) return 'text'
+  // Both thinking block types end in `thinking`.
+  if (types.some((t) => typeof t === 'string' && t.endsWith('thinking'))) return 'thinking'
+  return 'other'
+}
+
+export function createClaudeTranscriptFold(sessionId: string): TranscriptFold {
   const messages: TranscriptMessage[] = []
   let cwd = ''
   let customTitle: string | null = null
   let aiTitle: string | null = null
   let summary: string | null = null
   let firstUserText: string | null = null
+  let tail: TranscriptTail | undefined
 
-  for (const line of splitLines(text)) {
-    const obj = parseLine(line)
-    if (!obj) continue
-
+  const feed = (obj: Record<string, unknown>): void => {
     if (typeof obj.cwd === 'string' && cwd === '' && obj.cwd.length > 0) {
       cwd = obj.cwd
     }
 
     if (obj.type === 'custom-title' && typeof obj.customTitle === 'string') {
       customTitle = obj.customTitle
-      continue
+      return
     }
     if (obj.type === 'ai-title' && typeof obj.aiTitle === 'string') {
       aiTitle = obj.aiTitle
-      continue
+      return
     }
     if (obj.type === 'summary' && typeof obj.summary === 'string') {
       summary = obj.summary
-      continue
+      return
     }
 
-    if (!isMessageLine(obj)) continue
+    if (!isMessageLine(obj)) return
 
     const message = obj.message
-    if (!message || typeof message !== 'object') continue
+    if (!message || typeof message !== 'object') return
     const msg = message as Record<string, unknown>
     const role: MessageRole = msg.role === 'assistant' ? 'assistant' : 'user'
 
@@ -307,9 +330,13 @@ export async function parseTranscript(filePath: string): Promise<Transcript> {
       const kind = classifyUserLine(obj)
       // 'noise' (slash-command/bash/notification echo) and 'compact' (the `/compact` summary —
       // machine-injected continuation context, not a typed prompt) are both dropped from the view.
-      if (kind === 'noise' || kind === 'compact') continue
+      if (kind === 'noise' || kind === 'compact') return
       userKind = hasToolResult(msg) ? 'tool_result' : kind === 'interrupted' ? 'interrupted' : 'human'
     }
+
+    const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : null
+    // A sub-agent's lines say nothing about where the parent turn is.
+    if (obj.isSidechain !== true) tail = { kind: claudeTailKind(role, msg, userKind), at: timestamp }
 
     // Only a genuinely typed prompt seeds the title fallback (not tool output or the sentinel).
     if (userKind === 'human' && firstUserText == null) {
@@ -320,10 +347,9 @@ export async function parseTranscript(filePath: string): Promise<Transcript> {
     const blocks = blocksFromMessage(msg)
     // Skip messages with nothing left to show (e.g. an assistant turn that was ONLY thinking,
     // now removed). The interrupt sentinel renders as a fixed note, so it's exempt.
-    if (blocks.length === 0 && userKind !== 'interrupted') continue
+    if (blocks.length === 0 && userKind !== 'interrupted') return
 
     const uuid = typeof obj.uuid === 'string' ? obj.uuid : ''
-    const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : null
     messages.push({
       uuid,
       role,
@@ -334,8 +360,31 @@ export async function parseTranscript(filePath: string): Promise<Transcript> {
     })
   }
 
-  const title = resolveTitle({ customTitle, aiTitle, summary, firstUserText })
-  return { sessionId, agent: 'claude', cwd, title, messages }
+  return {
+    feed,
+    messages,
+    snapshot: () => ({
+      sessionId,
+      agent: 'claude',
+      cwd,
+      title: resolveTitle({ customTitle, aiTitle, summary, firstUserText }),
+      tail
+    })
+  }
+}
+
+/**
+ * Parse a full transcript: build the ordered list of user/assistant messages
+ * with normalized blocks, plus the resolved title and the cwd from the file.
+ * Tolerant of malformed lines (they are skipped); file-read errors propagate to the loader.
+ */
+export async function parseTranscript(filePath: string): Promise<Transcript> {
+  const fold = createClaudeTranscriptFold(basename(filePath, '.jsonl'))
+  for (const line of splitLines(await readFile(filePath, 'utf8'))) {
+    const obj = parseLine(line)
+    if (obj) fold.feed(obj)
+  }
+  return { ...fold.snapshot(), messages: [...fold.messages] }
 }
 
 /**

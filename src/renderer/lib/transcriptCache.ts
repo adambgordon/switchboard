@@ -16,6 +16,9 @@ export interface CachedTranscript {
   transcript: Transcript | null
   /** The revision the fetch was made for. */
   revision: string
+  /** The parse the transcript came from, so the next fetch can ask for only what is new. Absent for a
+   *  transcript fetched whole. */
+  epoch?: string | null
 }
 
 export const TRANSCRIPT_CACHE_CAP = 12
@@ -26,6 +29,63 @@ export const UNINDEXED_REVISION = 'unindexed'
 /** A conversation's revision: changes whenever the index sees its file change. */
 export function transcriptRevision(meta: Pick<ConversationMeta, 'mtime' | 'sizeBytes'> | null | undefined): string {
   return meta ? `${meta.mtime}:${meta.sizeBytes}` : UNINDEXED_REVISION
+}
+
+/** `mtime:size` as numbers, or null for anything else (the unindexed placeholder). */
+function revisionParts(revision: string): [number, number] | null {
+  const [mtime, size, extra] = revision.split(':')
+  if (extra !== undefined) return null
+  const m = Number(mtime)
+  const s = Number(size)
+  return mtime !== '' && size !== undefined && Number.isFinite(m) && Number.isFinite(s) ? [m, s] : null
+}
+
+/**
+ * The revision to fetch for: the index's, unless a pushed hint says the file has moved past it. The
+ * push arrives before the index re-parses the file's metadata, so the hint is usually ahead for a
+ * moment and then equal. Using it only while it is strictly newer means the index's later broadcast of
+ * the same revision fetches nothing, and a hint the index has overtaken is never fetched again.
+ */
+export function effectiveRevision(metaRevision: string, hintRevision: string | null): string {
+  if (hintRevision === null || hintRevision === metaRevision) return metaRevision
+  const hint = revisionParts(hintRevision)
+  if (!hint) return metaRevision
+  const meta = revisionParts(metaRevision)
+  if (!meta) return hintRevision
+  const newer = hint[0] > meta[0] || (hint[0] === meta[0] && hint[1] > meta[1])
+  return newer ? hintRevision : metaRevision
+}
+
+/**
+ * Whether a pushed hint has served its purpose: the index lists the file at the hint's revision or
+ * past it. Dropped then, so a later index revision the hint would outrank — the file deleted
+ * (unindexed) or replaced by an older one — is fetched rather than masked. A hint for a conversation
+ * the index has not listed yet stays.
+ */
+export function hintRetired(metaRevision: string, hintRevision: string): boolean {
+  return effectiveRevision(metaRevision, hintRevision) === metaRevision
+}
+
+/**
+ * Which transcript replies may still be applied. Requests are numbered as they go out, and a reply is
+ * applied only if no later request's reply has been: replies outlive the effect that asked (see
+ * useTranscript) and can land out of order — a first lookup that misses the file and searches on can
+ * answer null after a later read has already shown the transcript.
+ */
+export class ReplyOrder {
+  private issued = 0
+  private applied = 0
+
+  next(): number {
+    return ++this.issued
+  }
+
+  /** Whether request `seq`'s reply may be applied; once it is, no earlier request's reply may be. */
+  accept(seq: number): boolean {
+    if (seq < this.applied) return false
+    this.applied = seq
+    return true
+  }
 }
 
 /** True when the entry can stand in for a fetch at `revision`. */

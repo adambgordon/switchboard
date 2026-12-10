@@ -21,7 +21,7 @@ import markdown from 'highlight.js/lib/languages/markdown'
 import diff from 'highlight.js/lib/languages/diff'
 import plaintext from 'highlight.js/lib/languages/plaintext'
 import type { TranscriptBlock } from '@shared/types'
-import type { ToolCall, ToolPair, ToolRunItem, TranscriptItem } from '../lib/messageGroups'
+import { runSummary, type ToolCall, type ToolPair, type ToolRunItem, type TranscriptItem } from '../lib/messageGroups'
 import { clockTime, formatCount, fullDateTime } from '../lib/format'
 import { rowsToMarkdownTable, rowsToPlainText, turnText } from '../lib/clipboard'
 import { isInlineCode, tableRows } from '../lib/mdCopyDom'
@@ -405,7 +405,9 @@ function sliceSource(text: string, node: unknown): string {
   return typeof start === 'number' && typeof end === 'number' ? text.slice(start, end) : ''
 }
 
-function MarkdownBlock({
+// Memoized: a live conversation re-renders its last section on every update, and every block in it but
+// the newest has the same text and key, so only the newest parses its Markdown again.
+const MarkdownBlock = memo(function MarkdownBlock({
   text,
   blockKey,
   copyCtxRef
@@ -445,7 +447,7 @@ function MarkdownBlock({
       </ReactMarkdown>
     </div>
   )
-}
+})
 
 function safeStringify(input: unknown): string {
   try {
@@ -581,10 +583,19 @@ function ToolPairView({ pair }: { pair: ToolPair }): ReactNode {
  * runs and selection-copy reads only open ones. The summary's click
  * mounts the body in the same frame the run opens; `onToggle` covers a
  * run opened programmatically.
+ *
+ * While the session works and this run ends the transcript, the summary
+ * carries its status (see liveProgress): the newest call still in flight
+ * after the count, with its name, what it is doing and its status, or
+ * between calls just the status. Chrome like the rest of the summary:
+ * unselectable, never copied, and inside .tool-run, which find skips.
+ * The line keeps one height and truncates, so the call finishing (the
+ * count grows, the suffix goes) moves nothing below it.
  * ------------------------------------------------------------------ */
-function ToolRun({ item }: { item: ToolRunItem }): ReactNode {
+const ToolRun = memo(function ToolRun({ item }: { item: ToolRunItem }): ReactNode {
   const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
+  const { count, live, status, canOpen } = runSummary(item)
   const noun = item.count === 1 ? 'tool call' : 'tool calls'
   return (
     <details
@@ -594,24 +605,50 @@ function ToolRun({ item }: { item: ToolRunItem }): ReactNode {
         if (e.currentTarget.open) setMounted(true)
       }}
     >
-      <summary className="tool-head tool-toggle" onClick={() => setMounted(true)}>
+      <summary
+        className={canOpen ? 'tool-head tool-toggle' : 'tool-head tool-toggle is-inert'}
+        aria-disabled={canOpen ? undefined : true}
+        onClick={(e) => {
+          // A run whose only call is still in flight has nothing to disclose yet.
+          if (!canOpen) e.preventDefault()
+          else setMounted(true)
+        }}
+      >
         {/* No gear on the run header itself — the individual calls inside keep theirs. data-tip rides
             the label cluster (not the full-width summary) so the tooltip anchors beside the cursor. The
-            noun matches the count so a single-call run reads "tool call" (label + tooltip). */}
-        <span className="disclosure-label" data-tip={`${open ? 'Collapse' : 'Expand'} ${noun}`}>
+            noun matches the count so a single-call run reads "tool call" (label + tooltip). The chevron
+            always shows; while the run is inert it does nothing and carries no tooltip. */}
+        <span className="disclosure-label" data-tip={canOpen ? `${open ? 'Collapse' : 'Expand'} ${noun}` : undefined}>
           <Chevron className="run-chevron" size={13} />
-          <span className="tool-name">
-            <span className="tool-count">{formatCount(item.count)}</span>
-            {` ${noun}`}
-          </span>
+          {count !== null ? (
+            <span className="tool-name tool-run-count">
+              <span className="tool-count">{formatCount(count)}</span>
+              <span className="tool-noun">{` ${noun}`}</span>
+            </span>
+          ) : null}
         </span>
+        {status !== null ? (
+          <span className="tool-run-live">
+            {live ? (
+              <>
+                {count !== null ? <span className="sb-sep" aria-hidden="true" /> : null}
+                {/* The call clips inside its own box, so the status beside it is never cut. */}
+                <span className="tool-live-call">
+                  <span className="tool-name tool-live-name">{live.name}</span>
+                  {live.detail ? <span className="tool-live-detail">{live.detail}</span> : null}
+                </span>
+              </>
+            ) : null}
+            <span className="tool-live-status">{status}</span>
+          </span>
+        ) : null}
       </summary>
       <div className="tool-run-body">
         {mounted ? item.pairs.map((pair) => <ToolPairView key={pair.key} pair={pair} />) : null}
       </div>
     </details>
   )
-}
+})
 
 function renderBlock(block: TranscriptBlock, key: string, copyCtxRef: CopyCtxRef): ReactNode {
   if (block.kind === 'text') {
