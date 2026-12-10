@@ -3,9 +3,18 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { cleanTitle, extractMeta, extractTurnState, parseTranscript, toPreview } from '../src/main/sessions/parser'
+import {
+  cleanTitle,
+  extractMeta,
+  extractTurnState,
+  latestPermissionMode,
+  parseTranscript,
+  readLatestPermissionMode,
+  resumePermissionMode,
+  toPreview
+} from '../src/main/sessions/parser'
 import { countConversationalMessages } from '../src/shared/messageCount'
-import type { TranscriptBlock } from '../src/shared/types'
+import type { ConversationGroup, ConversationMeta, TranscriptBlock } from '../src/shared/types'
 
 /** Base for vitest temp dirs. */
 const TMP_BASE = tmpdir()
@@ -1344,5 +1353,91 @@ describe('extractMeta — size / model / tokens / first-activity', () => {
     expect(m?.model).toBeNull()
     expect(m?.outputTokens).toBe(0)
     expect(m?.inputTokens).toBe(0)
+  })
+})
+
+describe('latestPermissionMode', () => {
+  const modeRow = (permissionMode: unknown) => ({ type: 'permission-mode', permissionMode, sessionId: SESSION_ID })
+  const userRow = (permissionMode?: unknown, extra: Record<string, unknown> = {}) => ({
+    type: 'user',
+    isSidechain: false,
+    cwd: CWD,
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    message: { role: 'user', content: 'Continue' },
+    ...extra
+  })
+
+  it('reads a mode recorded only on a user row', () => {
+    expect(latestPermissionMode(jsonl([userRow('plan')]))).toBe('plan')
+  })
+
+  it('lets a later user row supersede an earlier mode row', () => {
+    expect(latestPermissionMode(jsonl([modeRow('plan'), userRow('default')]))).toBe('default')
+  })
+
+  it('lets a later mode row supersede an earlier user row', () => {
+    expect(latestPermissionMode(jsonl([userRow('default'), modeRow('plan')]))).toBe('plan')
+  })
+
+  it('ignores a mode on a row that is neither a mode row nor a user row', () => {
+    const assistant = { type: 'assistant', permissionMode: 'default', message: { role: 'assistant', content: 'ok' } }
+    expect(latestPermissionMode(jsonl([userRow('plan'), assistant]))).toBe('plan')
+  })
+
+  it('reads a last line with no trailing newline', () => {
+    expect(latestPermissionMode(jsonl([userRow('default')]) + JSON.stringify(modeRow('plan')))).toBe('plan')
+  })
+
+  it('returns the latest mode as written, even one that maps to no resume flag', () => {
+    expect(latestPermissionMode(jsonl([modeRow('default'), userRow('acceptEdits')]))).toBe('acceptEdits')
+  })
+
+  it('skips a mode that is empty or not a string', () => {
+    expect(latestPermissionMode(jsonl([modeRow('plan'), modeRow(7), modeRow('')]))).toBe('plan')
+  })
+
+  it('returns null when no row records a mode', () => {
+    expect(latestPermissionMode(jsonl([userRow(), { type: 'assistant', message: { role: 'assistant', content: 'ok' } }]))).toBeNull()
+  })
+
+  it.each([
+    ['quoted in message text', userRow(undefined, { message: { role: 'user', content: 'set "permissionMode":"plan"' } })],
+    ['nested below the top level', userRow(undefined, { toolUseResult: { permissionMode: 'plan' } })]
+  ])('ignores a mode %s', (_where, row) => {
+    expect(latestPermissionMode(jsonl([row]))).toBeNull()
+  })
+
+  it('ignores a mode on a sidechain user row', () => {
+    const sidechain = userRow('acceptEdits', { isSidechain: true })
+    expect(latestPermissionMode(jsonl([modeRow('plan'), sidechain]))).toBe('plan')
+  })
+
+  it('reads a transcript file, and resolves null for a missing one', async () => {
+    const fp = path.join(tmpDir, `${randomUUID()}.jsonl`)
+    // A row still being written ends the file mid-record; the last complete row still counts.
+    await writeFile(fp, jsonl([userRow('default'), modeRow('plan')]) + '{"type":"permission-mode","permissionMode":"acc')
+    expect(await readLatestPermissionMode(fp)).toBe('plan')
+    expect(await readLatestPermissionMode(path.join(tmpDir, 'missing.jsonl'))).toBeNull()
+  })
+})
+
+describe('resumePermissionMode', () => {
+  const FG = '11111111-1111-4111-8111-111111111111'
+  const BG = '22222222-2222-4222-8222-222222222222'
+  // Adjacent rows in one group, so a lookup that ignores the id, or checks any row, gets one wrong.
+  const groups = [
+    { cwd: CWD, conversations: [{ sessionId: FG } as ConversationMeta, { sessionId: BG, sessionKind: 'bg' } as ConversationMeta] }
+  ] as ConversationGroup[]
+
+  it('reads the mode of a foreground session', async () => {
+    const reads: number[] = []
+    expect(await resumePermissionMode(groups, FG, async () => { reads.push(1); return 'plan' })).toBe('plan')
+    expect(reads).toHaveLength(1)
+  })
+
+  it('passes no mode for a background session, without reading its transcript', async () => {
+    const reads: number[] = []
+    expect(await resumePermissionMode(groups, BG, async () => { reads.push(1); return 'plan' })).toBeNull()
+    expect(reads).toHaveLength(0)
   })
 })

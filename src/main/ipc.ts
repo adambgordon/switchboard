@@ -52,7 +52,7 @@ import {
 import { transferPty } from './pty/transfer'
 import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
-import { extractMeta, parseTranscript } from './sessions/parser'
+import { extractMeta, parseTranscript, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
 import { extractCodexMeta, parseCodexTranscript, resolveCodexFile } from './sessions/codexParser'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
@@ -1069,8 +1069,17 @@ export function registerIpc(): void {
   // The spawning window owns the terminal it started. That is the only implicit assignment; every
   // later move is an explicit claim.
   ipcMain.handle(IPC.ptyResume, async (e, sessionId: string, cwd: string, agent: AgentKind, title?: string) => {
-    await conversationIndex.get()
+    const { groups } = await conversationIndex.get()
     if (isHidden(sessionId)) throw new Error('This conversation is hidden')
+    // Read at resume time: the session may have changed mode since it was last indexed.
+    let permissionMode: string | null = null
+    if (agent === 'claude') {
+      permissionMode = await resumePermissionMode(groups, sessionId, async () => {
+        const file = await resolveSessionFile(sessionId)
+        return file ? readLatestPermissionMode(file) : null
+      })
+      if (isHidden(sessionId)) throw new Error('This conversation is hidden')
+    }
     const existing = mgr!.findBySession(sessionId)
     if (existing) {
       await transferTerminal(existing.ptyId, e.sender.id, () => !isHidden(sessionId))
@@ -1078,7 +1087,7 @@ export function registerIpc(): void {
     }
     const st = mgr!.resume(sessionId, cwd, agent, title, (spawned) => {
       ptyOwner.set(spawned.ptyId, e.sender.id)
-    })
+    }, permissionMode)
     // A terminal is where banners come from, so its start is when macOS is asked for permission.
     void desktopNotifications?.requestAccess()
     return forWindow([st], e.sender.id)[0]

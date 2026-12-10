@@ -13,6 +13,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { basename } from 'node:path'
 import type {
+  ConversationGroup,
   ConversationMeta,
   ConversationNotificationEvent,
   MessageRole,
@@ -754,4 +755,61 @@ export async function extractMeta(filePath: string): Promise<ConversationMeta | 
     headless: sdkLineSeen && !otherLineSeen,
     provisional: false
   }
+}
+
+/**
+ * The parsed rows whose raw line contains `marker`, last line first. It walks the text backward by
+ * index, so a caller that stops at its first match neither splits nor parses the rest of the file.
+ */
+function* rowsContainingFromEnd(text: string, marker: string): Generator<Record<string, unknown>> {
+  let at = text.lastIndexOf(marker)
+  while (at !== -1) {
+    const start = text.lastIndexOf('\n', at) + 1
+    const newline = text.indexOf('\n', at)
+    const obj = parseLine(text.slice(start, newline === -1 ? text.length : newline))
+    if (obj) yield obj
+    if (start === 0) return
+    at = text.lastIndexOf(marker, start - 1)
+  }
+}
+
+/**
+ * The permission mode the session last recorded, as written, or null when it recorded none. Claude
+ * Code writes it on `permission-mode` rows and on main-chain user rows, and the later row wins
+ * whichever kind it is. A sidechain row carries a subagent's mode, not the session's, so it is
+ * skipped. The structured top-level field is read, never a substring, because message text can
+ * quote it.
+ */
+export function latestPermissionMode(text: string): string | null {
+  for (const obj of rowsContainingFromEnd(text, '"permissionMode"')) {
+    const recordsMode = obj.type === 'permission-mode' || (obj.type === 'user' && obj.isSidechain !== true)
+    if (recordsMode && typeof obj.permissionMode === 'string' && obj.permissionMode.length > 0) {
+      return obj.permissionMode
+    }
+  }
+  return null
+}
+
+/** `latestPermissionMode` of a transcript file, or null when the file can't be read. */
+export async function readLatestPermissionMode(filePath: string): Promise<string | null> {
+  try {
+    return latestPermissionMode(await readFile(filePath, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The mode to pass back when resuming `sessionId`: what `readMode` reports, except none for a session
+ * the index lists as background (`sessionKind: "bg"`), whose transcript is then not read at all.
+ * Resuming a background session that is still running attaches to it, and Claude refuses that resume
+ * when it carries a mode flag.
+ */
+export async function resumePermissionMode(
+  groups: readonly ConversationGroup[],
+  sessionId: string,
+  readMode: () => Promise<string | null>
+): Promise<string | null> {
+  const background = groups.some((g) => g.conversations.some((c) => c.sessionId === sessionId && c.sessionKind === 'bg'))
+  return background ? null : readMode()
 }

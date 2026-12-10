@@ -20,23 +20,41 @@ const CODEX_NO_DAEMON_IF_SUPPORTED =
   '$(codex --help 2>/dev/null | grep -q -e --no-daemon && echo --no-daemon)'
 
 /**
+ * The modes a Claude `--resume` alone replaces with the settings' `defaultMode`, which can be wider,
+ * so they are passed back explicitly. Claude restores every other mode itself, or deliberately
+ * doesn't, so they get no flag. Only these literals are ever typed, so the recorded value never
+ * reaches the shell.
+ */
+const RESUME_MODE_FLAGS: Readonly<Record<string, string>> = {
+  default: '--permission-mode default',
+  manual: '--permission-mode manual'
+}
+
+/**
  * The shell command to type to boot an agent. Claude resumes by id (`--resume`) or starts a fresh
- * session with a PRE-ASSIGNED id (`--session-id`). Codex resumes by id (`codex resume <id>`) but
- * mints its OWN id for a new session. Codex rebuilds terminal scrollback from its source-backed
- * transcript after a resize; cap that replay explicitly rather than inheriting whatever its
- * terminal detection resolves to for a host it does not recognize — see `shared/terminalHistory`.
+ * session with a PRE-ASSIGNED id (`--session-id`). A Claude resume also carries the session's latest
+ * recorded `permissionMode` when it is one of `RESUME_MODE_FLAGS`. Codex resumes by id
+ * (`codex resume <id>`) but mints its OWN id for a new session. Codex rebuilds terminal scrollback
+ * from its source-backed transcript after a resize; cap that replay explicitly rather than
+ * inheriting whatever its terminal detection resolves to for a host it does not recognize — see
+ * `shared/terminalHistory`.
  */
 export function bootCommandFor(
   agent: AgentKind,
   origin: 'resume' | 'new',
-  sessionId: string
+  sessionId: string,
+  permissionMode?: string | null
 ): string {
   if (agent === 'codex') {
     const overrides = CODEX_OVERRIDES.map((value) => `-c '${value}'`).join(' ')
     const command = `codex ${CODEX_NO_DAEMON_IF_SUPPORTED} ${overrides}`
     return origin === 'resume' ? `${command} resume ${sessionId}` : command
   }
-  return origin === 'resume' ? `claude --resume ${sessionId}` : `claude --session-id ${sessionId}`
+  if (origin === 'new') return `claude --session-id ${sessionId}`
+  const flag = permissionMode != null && Object.hasOwn(RESUME_MODE_FLAGS, permissionMode)
+    ? RESUME_MODE_FLAGS[permissionMode]
+    : null
+  return flag ? `claude --resume ${sessionId} ${flag}` : `claude --resume ${sessionId}`
 }
 
 /**
@@ -59,7 +77,8 @@ const CLEAR_LINE = '\x05\x15'
 export function bootPayloadFor(
   agent: AgentKind,
   origin: 'resume' | 'new',
-  sessionId: string
+  sessionId: string,
+  permissionMode?: string | null
 ): string {
-  return `${CLEAR_LINE}${bootCommandFor(agent, origin, sessionId)}\r`
+  return `${CLEAR_LINE}${bootCommandFor(agent, origin, sessionId, permissionMode)}\r`
 }
