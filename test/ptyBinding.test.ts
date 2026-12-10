@@ -23,6 +23,7 @@ const ptyPids = vi.hoisted(() => ({
   sizes: new Map<number, { cols: number; rows: number }>(),
   resizes: [] as Array<{ index: number; cols: number; rows: number }>,
   flows: [] as Array<{ index: number; action: 'pause' | 'resume' }>,
+  writes: [] as Array<{ index: number; data: string }>,
   spawns: 0,
   /** Each PTY's onData callback, by spawn index — lets a test push real terminal output so runtime
    *  state (an OSC input-request timestamp) can be SET before asserting that a correction clears it.
@@ -47,7 +48,7 @@ vi.mock('node-pty', () => ({
       get rows(): number {
         return ptyPids.sizes.get(index)?.rows ?? 0
       },
-      write: () => {},
+      write: (data: string) => ptyPids.writes.push({ index, data }),
       resize: (cols: number, rows: number) => {
         ptyPids.sizes.set(index, { cols, rows })
         ptyPids.resizes.push({ index, cols, rows })
@@ -117,6 +118,7 @@ describe('PtyManager Codex identity probing', () => {
     ptyPids.sizes.clear()
     ptyPids.resizes = []
     ptyPids.flows = []
+    ptyPids.writes = []
     ptyPids.spawns = 0
     ptyPids.feeds = []
     calls = []
@@ -169,6 +171,13 @@ describe('PtyManager Codex identity probing', () => {
     expect(m.list().map((s) => [s.cwd, s.projectRoot])).toEqual([[CWD, '/project']])
     expect(asked).toEqual([CWD])
     m.killAll()
+  })
+
+  it('boots a resumed Claude terminal with the permission mode it was given', () => {
+    const live = mgr.resume(S1, CWD, 'claude', 'T', undefined, 'plan')
+    ptyPids.feeds[0]('$ ')
+    mgr.resize(live.ptyId, 100, 40)
+    expect(ptyPids.writes).toEqual([{ index: 0, data: `\x05\x15claude --resume ${S1} --permission-mode plan\r` }])
   })
 
   describe('repaint', () => {

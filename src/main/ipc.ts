@@ -52,7 +52,7 @@ import {
 import { transferPty } from './pty/transfer'
 import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
-import { extractMeta, parseTranscript } from './sessions/parser'
+import { extractMeta, parseTranscript, readLatestPermissionMode } from './sessions/parser'
 import { extractCodexMeta, parseCodexTranscript, resolveCodexFile } from './sessions/codexParser'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
@@ -1071,6 +1071,13 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.ptyResume, async (e, sessionId: string, cwd: string, agent: AgentKind, title?: string) => {
     await conversationIndex.get()
     if (isHidden(sessionId)) throw new Error('This conversation is hidden')
+    // Read fresh from the transcript rather than the meta cache, which can serve a stale mode.
+    let permissionMode: string | null = null
+    if (agent === 'claude') {
+      const file = await resolveSessionFile(sessionId)
+      permissionMode = file ? await readLatestPermissionMode(file) : null
+      if (isHidden(sessionId)) throw new Error('This conversation is hidden')
+    }
     const existing = mgr!.findBySession(sessionId)
     if (existing) {
       await transferTerminal(existing.ptyId, e.sender.id, () => !isHidden(sessionId))
@@ -1078,7 +1085,7 @@ export function registerIpc(): void {
     }
     const st = mgr!.resume(sessionId, cwd, agent, title, (spawned) => {
       ptyOwner.set(spawned.ptyId, e.sender.id)
-    })
+    }, permissionMode)
     // A terminal is where banners come from, so its start is when macOS is asked for permission.
     void desktopNotifications?.requestAccess()
     return forWindow([st], e.sender.id)[0]
