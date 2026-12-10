@@ -173,7 +173,7 @@ describe('PtyManager Codex identity probing', () => {
     m.killAll()
   })
 
-  it.each(['default', 'plan'])('boots a resumed Claude terminal with the %s mode it was given', (mode) => {
+  it.each(['default', 'manual'])('boots a resumed Claude terminal with the %s mode it was given', (mode) => {
     const live = mgr.resume(S1, CWD, 'claude', 'T', undefined, mode)
     ptyPids.feeds[0]('$ ')
     mgr.resize(live.ptyId, 100, 40)

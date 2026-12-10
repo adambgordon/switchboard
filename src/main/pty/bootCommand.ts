@@ -20,15 +20,14 @@ const CODEX_NO_DAEMON_IF_SUPPORTED =
   '$(codex --help 2>/dev/null | grep -q -e --no-daemon && echo --no-daemon)'
 
 /**
- * A Claude session resumed with `--resume` alone starts in the settings' `defaultMode` when it last
- * recorded `default`, and that mode can be wider, so the narrow modes are passed back explicitly.
- * Claude restores the other modes itself, or deliberately doesn't, so they get no flag. Only these
- * literals are ever typed, so the recorded value never reaches the shell.
+ * The modes a Claude `--resume` alone replaces with the settings' `defaultMode`, which can be wider,
+ * so they are passed back explicitly. Claude restores every other mode itself, or deliberately
+ * doesn't, so they get no flag. Only these literals are ever typed, so the recorded value never
+ * reaches the shell.
  */
 const RESUME_MODE_FLAGS: Readonly<Record<string, string>> = {
   default: '--permission-mode default',
-  manual: '--permission-mode manual',
-  plan: '--permission-mode plan'
+  manual: '--permission-mode manual'
 }
 
 /**

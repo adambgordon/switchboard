@@ -20,21 +20,21 @@ describe('bootCommandFor', () => {
   it('claude resume uses --resume', () => {
     expect(bootCommandFor('claude', 'resume', ID)).toBe(`claude --resume ${ID}`)
   })
-  it.each(['default', 'manual', 'plan'])('claude resume passes back a recorded %s mode', (mode) => {
+  it.each(['default', 'manual'])('claude resume passes back a recorded %s mode', (mode) => {
     expect(bootCommandFor('claude', 'resume', ID, mode)).toBe(`claude --resume ${ID} --permission-mode ${mode}`)
   })
-  it.each(['acceptEdits', 'auto', 'dontAsk', 'bypassPermissions', '__proto__', 'constructor', 'plan; touch x', 'plan ', '', null, undefined])(
+  it.each(['plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions', '__proto__', 'constructor', 'default; touch x', 'default ', '', null, undefined])(
     'claude resume passes no mode for %j',
     (mode) => {
       expect(bootCommandFor('claude', 'resume', ID, mode)).toBe(`claude --resume ${ID}`)
     }
   )
   it('claude new ignores a recorded mode', () => {
-    expect(bootCommandFor('claude', 'new', ID, 'plan')).toBe(`claude --session-id ${ID}`)
+    expect(bootCommandFor('claude', 'new', ID, 'default')).toBe(`claude --session-id ${ID}`)
   })
   it('codex ignores a recorded mode', () => {
-    expect(bootCommandFor('codex', 'resume', ID, 'plan')).toBe(`${CODEX} resume ${ID}`)
-    expect(bootCommandFor('codex', 'new', ID, 'plan')).toBe(CODEX)
+    expect(bootCommandFor('codex', 'resume', ID, 'default')).toBe(`${CODEX} resume ${ID}`)
+    expect(bootCommandFor('codex', 'new', ID, 'default')).toBe(CODEX)
   })
   it('codex new caps terminal history replay without assigning an id', () => {
     expect(bootCommandFor('codex', 'new', ID)).toBe(CODEX)
@@ -146,6 +146,6 @@ describe('bootPayloadFor', () => {
   })
 
   it('types the recorded mode into the payload', () => {
-    expect(bootPayloadFor('claude', 'resume', ID, 'plan')).toBe(`\x05\x15claude --resume ${ID} --permission-mode plan\r`)
+    expect(bootPayloadFor('claude', 'resume', ID, 'default')).toBe(`\x05\x15claude --resume ${ID} --permission-mode default\r`)
   })
 })
