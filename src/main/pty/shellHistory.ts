@@ -41,10 +41,9 @@ export const ZSH_SHIM_ZSHENV = [
 ].join('\n')
 
 /**
- * The env additions that start a zsh terminal through the shim in `shimDir`. Empty for any other
- * shell, and when there is no shim to point at: a `ZDOTDIR` with no `.zshenv` would make zsh skip
- * every user startup file, and with them the PATH that finds the agent. The user's own `ZDOTDIR`, if
- * set at all (an empty value included), travels alongside so the shim can put it back.
+ * The env additions that start a zsh terminal through the shim in `shimDir`, or none for any other
+ * shell or a null `shimDir`. The user's own `ZDOTDIR`, if set at all (an empty value included),
+ * travels alongside so the shim can put it back.
  */
 export function historyShimEnv(
   shell: string,

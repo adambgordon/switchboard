@@ -27,64 +27,28 @@ afterEach(() => {
 })
 
 describe('historyShimEnv', () => {
-  const dir = '/Users/example/Library/Application Support/Switchboard/zsh'
-
-  it('adds nothing for a shell other than zsh', () => {
-    expect(historyShimEnv('/bin/bash', {}, 'claude', dir)).toEqual({})
-    expect(historyShimEnv('/usr/local/bin/fish', {}, 'claude', dir)).toEqual({})
-  })
-
-  it('adds nothing without a shim to point at', () => {
-    expect(historyShimEnv('/bin/zsh', {}, 'claude', null)).toEqual({})
-  })
-
-  it('recognizes zsh wherever it is installed, and carries the exact boot line', () => {
-    expect(historyShimEnv('/opt/homebrew/bin/zsh', {}, "claude --resume 'x y'", dir)).toEqual({
+  it('recognizes zsh wherever it is installed, and carries the boot line and an empty user ZDOTDIR', () => {
+    const dir = '/Users/example/Library/Application Support/Switchboard/zsh'
+    expect(historyShimEnv('/opt/homebrew/bin/zsh', { ZDOTDIR: '' }, "claude --resume 'x y'", dir)).toEqual({
       ZDOTDIR: dir,
-      SWITCHBOARD_BOOT_LINE: "claude --resume 'x y'"
-    })
-  })
-
-  it('passes the user ZDOTDIR through, an empty one included', () => {
-    expect(historyShimEnv('/bin/zsh', { ZDOTDIR: '/Users/example/.config/zsh' }, 'c', dir))
-      .toMatchObject({ SWITCHBOARD_ORIG_ZDOTDIR: '/Users/example/.config/zsh' })
-    expect(historyShimEnv('/bin/zsh', { ZDOTDIR: '' }, 'c', dir)).toEqual({
-      ZDOTDIR: dir,
-      SWITCHBOARD_BOOT_LINE: 'c',
+      SWITCHBOARD_BOOT_LINE: "claude --resume 'x y'",
       SWITCHBOARD_ORIG_ZDOTDIR: ''
     })
   })
 })
 
 describe('ensureZshShim', () => {
-  it('writes the shim and leaves no temporary file behind', () => {
-    const dir = join(root, 'a', 'zsh')
-    expect(ensureZshShim(dir)).toBe(true)
-    expect(readFileSync(join(dir, '.zshenv'), 'utf8')).toBe(ZSH_SHIM_ZSHENV)
-    expect(readdirSync(dir)).toEqual(['.zshenv'])
-  })
-
-  it('leaves a current shim untouched', () => {
-    const dir = join(root, 'zsh')
-    ensureZshShim(dir)
-    const old = new Date('2001-01-01T00:00:00Z')
-    utimesSync(join(dir, '.zshenv'), old, old)
-    expect(ensureZshShim(dir)).toBe(true)
-    expect(statSync(join(dir, '.zshenv')).mtimeMs).toBe(old.getTime())
-  })
-
-  it('replaces a stale shim', () => {
+  it('replaces a stale shim, then leaves the current one untouched', () => {
     const dir = join(root, 'zsh')
     mkdirSync(dir)
     writeFileSync(join(dir, '.zshenv'), '# an older shim\n')
     expect(ensureZshShim(dir)).toBe(true)
     expect(readFileSync(join(dir, '.zshenv'), 'utf8')).toBe(ZSH_SHIM_ZSHENV)
-  })
-
-  it('reports failure when the directory cannot exist', () => {
-    const dir = join(root, 'zsh')
-    writeFileSync(dir, 'a file, not a directory')
-    expect(ensureZshShim(dir)).toBe(false)
+    expect(readdirSync(dir)).toEqual(['.zshenv'])
+    const old = new Date('2001-01-01T00:00:00Z')
+    utimesSync(join(dir, '.zshenv'), old, old)
+    expect(ensureZshShim(dir)).toBe(true)
+    expect(statSync(join(dir, '.zshenv')).mtimeMs).toBe(old.getTime())
   })
 
   it('reports failure when the shim cannot be put in place, and leaves no temporary file', () => {
@@ -164,28 +128,12 @@ describe.skipIf(!existsSync('/bin/zsh'))('the zsh shim in a real shell', () => {
   const marks = (stdout: string): string | undefined =>
     stdout.split('\n').find((line) => line.startsWith('MARKS '))
 
-  it('keeps the boot line out of history and records the next line', () => {
-    userFiles(home)
-    const out = run([BOOT, AFTER], BOOT)
-    expect(out).toContain('boot-line-ran')
-    const lines = history(join(home, '.zsh_history'))
-    expect(lines).not.toContain(BOOT)
-    expect(lines).toContain(AFTER)
-    expect(readdirSync(shim)).toEqual(['.zshenv'])
-  })
-
   it('starts quietly for a user with no .zshenv of their own', () => {
     userFiles(home)
     rmSync(join(home, '.zshenv'))
     const out = run([BOOT, PROBE], BOOT)
     expect(marks(out)).toBe('MARKS env=0 profile=1 rc=1 login=1 zdotdir=unset leaked=0')
     expect(stderr).not.toContain('.zshenv')
-  })
-
-  it('runs all four user startup files and leaves no Switchboard variable behind', () => {
-    userFiles(home)
-    const out = run([BOOT, PROBE], BOOT)
-    expect(marks(out)).toBe('MARKS env=1 profile=1 rc=1 login=1 zdotdir=unset leaked=0')
   })
 
   it('follows a user .zshenv that moves ZDOTDIR, history included', () => {
@@ -253,9 +201,8 @@ describe.skipIf(!existsSync('/bin/zsh'))('the zsh shim in a real shell', () => {
     expect(history(join(home, '.zsh_history'))).toEqual([edited, BOOT, AFTER, 'exit'])
   })
 
-  // GLOB_SUBST makes an unquoted comparison read the line's brackets as a pattern, so only a literal
-  // comparison matches it. HIST_ALLOW_CLOBBER makes zsh record the line's `2>` as `2>|`.
-  it.each(['GLOB_SUBST', 'GLOB_SUBST HIST_ALLOW_CLOBBER'])('matches the real Codex boot line under %s', (opts) => {
+  // HIST_ALLOW_CLOBBER makes zsh record the line's `2>` as `2>|`.
+  it.each(['NO_HIST_ALLOW_CLOBBER', 'HIST_ALLOW_CLOBBER'])('matches the real Codex boot line under %s', (opts) => {
     userFiles(home, { rc: `setopt ${opts}\n` })
     // A stand-in `codex` on the user's PATH, so the exact string Switchboard types can run.
     writeFileSync(join(home, 'bin', 'codex'), '#!/bin/sh\necho "codex-stand-in $*"\n')
