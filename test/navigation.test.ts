@@ -633,7 +633,9 @@ describe('NavigationCoordinator', () => {
 
   it('remembers the committed destination when that window is revisited', () => {
     const h = harness()
-    h.seed(); h.nav.focused(1); h.nav.reveal(1, 'B', 'preview'); h.ack()
+    // Window 2 owns B but shows X until the reveal, so only the acknowledged visit can name B.
+    h.nav.report(1, v('A'), true); h.nav.report(2, v('X'), true)
+    h.nav.focused(1); h.nav.reveal(1, 'B', 'preview'); h.ack()
     h.nav.focused(1); h.nav.focused(2)
     expect(h.nav.state.entries).toEqual([v('A'), v('B'), v('A'), v('B')])
   })
@@ -646,6 +648,17 @@ describe('NavigationCoordinator', () => {
     h.nav.complete(2, h.commands.at(-1)!.command.requestId, null)
     expect(h.commands).toHaveLength(2)
     expect(h.focuses).toEqual([])
+  })
+
+  it('a step passes over a neighboring stop that names the conversation on screen', () => {
+    const h = harness()
+    h.seed(); h.nav.focused(1)
+    h.nav.report(1, v('B'), true); h.nav.report(1, v('PH'), true)
+    h.nav.rekey('PH', 'B')
+    expect(h.nav.state.entries).toEqual([v('A'), v('B'), v('B')])
+    h.nav.go(1, -1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('A')
+    expect(h.nav.state.cursor).toBe(0)
   })
 
   it('a sent replay rekeyed to its proven id commits on acknowledgment under that id', () => {

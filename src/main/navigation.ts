@@ -1,6 +1,6 @@
 import type { TabOpenMode } from '../shared/types'
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from '../shared/navigation'
-import { EMPTY_HISTORY, historyReducer, stepAvailability, type NavigationHistory } from './navigationHistory'
+import { currentStop, EMPTY_HISTORY, historyReducer, stepAvailability, type NavigationHistory } from './navigationHistory'
 
 export interface NavigationHost {
   ownerOf(sessionId: string): number | undefined
@@ -148,11 +148,12 @@ export class NavigationCoordinator {
 
   go(requester: number, direction: -1 | 1): void {
     let state = this.history
+    const current = currentStop(state)
     for (let attempts = 0; attempts <= state.entries.length; attempts += 1) {
       const next = historyReducer(state, { type: 'step', direction })
       if (next === state) return
       const visit = next.entries[next.cursor]
-      if (!this.unreachable(visit.sessionId)) {
+      if (!this.unreachable(visit.sessionId) && visit.sessionId !== current) {
         this.replayOrigin ??= { cursor: this.history.cursor, away: this.history.away }
         this.commit(next)
         this.start(requester, visit.sessionId, 'preview', 'replay')

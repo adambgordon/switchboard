@@ -20,6 +20,10 @@ describe('landingView', () => {
     expect(landingView(undefined, true, true)).toBe('terminal')
   })
 
+  it('defaults a never-opened live conversation to Formatted when its terminal is elsewhere', () => {
+    expect(landingView(undefined, true, false)).toBe('transcript')
+  })
+
   it('defaults a never-opened conversation with no live terminal to Formatted', () => {
     expect(landingView(undefined, false, false)).toBe('transcript')
   })

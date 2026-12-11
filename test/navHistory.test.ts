@@ -113,6 +113,17 @@ describe('stepAvailability', () => {
     expect(stepAvailability(first, among('B', 'C', 'D')).forward).toBe(false)
   })
 
+  it('does not count a neighboring stop that names the current conversation', () => {
+    // A placeholder proven to be B leaves two B stops side by side; stepping onto the other shows no change.
+    const state = run([visit('A'), visit('B'), visit('PH'), { type: 'rekey', from: 'PH', to: 'B' }])
+    expect(state.entries.map((v) => v.sessionId)).toEqual(['A', 'B', 'B'])
+    expect(stepAvailability(state, none).back).toBe(true)
+    expect(stepAvailability(state, among('A')).back).toBe(false)
+    expect(stepAvailability(historyReducer(state, back), none).forward).toBe(false)
+    // From Welcome nothing is on screen, so Back can re-center on a B stop.
+    expect(stepAvailability(historyReducer(state, home), among('A')).back).toBe(true)
+  })
+
   it('from Welcome, Back can land on the cursor’s own stop and Forward waits', () => {
     const away = run([visit('A'), visit('B'), visit('C'), back, home])
     expect(away.cursor).toBe(1)

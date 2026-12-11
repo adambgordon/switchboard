@@ -53,16 +53,27 @@ export function historyReducer(state: NavigationHistory, action: HistoryAction):
 }
 
 /**
+ * The conversation on screen at the cursor, or undefined on Welcome. A step passes over stops that
+ * name it: a rekey can make neighboring stops name one conversation, and landing on one would show
+ * no change.
+ */
+export function currentStop(state: NavigationHistory): string | undefined {
+  return state.away ? undefined : state.entries[state.cursor]?.sessionId
+}
+
+/**
  * Whether a step each way would reach a stop that can be shown — the walk a step makes, which passes
- * over unreachable stops, so a control is never enabled for a step that lands nowhere. From Welcome,
- * Back re-centers on the cursor's own entry, so that entry counts; Forward waits for a visit.
+ * over unreachable stops and stops naming the current conversation, so a control is never enabled
+ * for a step that lands nowhere new. From Welcome, Back re-centers on the cursor's own entry, so that
+ * entry counts; Forward waits for a visit.
  */
 export function stepAvailability(
   state: NavigationHistory,
   unreachable: (sessionId: string) => boolean
 ): NavigationAvailability {
+  const current = currentStop(state)
   const anyReachable = (from: number, to: number): boolean =>
-    state.entries.slice(from, to).some((visit) => !unreachable(visit.sessionId))
+    state.entries.slice(from, to).some((visit) => !unreachable(visit.sessionId) && visit.sessionId !== current)
   return {
     back: state.cursor >= 0 && anyReachable(0, state.away ? state.cursor + 1 : state.cursor),
     forward: !state.away && anyReachable(state.cursor + 1, state.entries.length)

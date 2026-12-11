@@ -25,9 +25,8 @@ export class WindowVisits {
     const sameIntent = previous?.revision === this.revision
     if (previous && sameIntent && sameVisit(previous.visit, visit)) return
     const cleanup = previous?.visit && hidden.has(previous.visit.sessionId) && sameIntent
-    const record = !cleanup && (!sameIntent || previous?.visit?.sessionId !== visit?.sessionId)
     this.acknowledge(visit)
-    return record
+    return !cleanup
   }
 
   rekey(from: string, to: string): void {
