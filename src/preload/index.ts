@@ -12,6 +12,8 @@ function subscribe(channel: string, cb: (...args: never[]) => void): () => void 
 const api: SwitchboardApi = {
   listConversations: () => ipcRenderer.invoke(IPC.sessionsList),
   getTranscript: (id, revision) => ipcRenderer.invoke(IPC.sessionsGet, id, revision),
+  getTranscriptTail: (id, revision, have) => ipcRenderer.invoke(IPC.sessionsGetTail, id, revision, have),
+  onTranscriptGrew: (cb) => subscribe(IPC.transcriptGrew, cb as never),
   onSessionsChanged: (cb) => subscribe(IPC.sessionsChanged, cb as never),
   renameConversation: (id, title) => ipcRenderer.invoke(IPC.sessionsRename, id, title),
 

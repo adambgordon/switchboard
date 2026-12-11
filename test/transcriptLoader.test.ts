@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Transcript } from '../src/shared/types'
+import type { Transcript, TranscriptReply } from '../src/shared/types'
 import { TranscriptLoader, type TranscriptSource } from '../src/main/transcriptLoader'
-import { parseTranscript } from '../src/main/sessions/parser'
-import { parseCodexTranscript } from '../src/main/sessions/codexParser'
+import { TranscriptTailStore } from '../src/main/sessions/transcriptTail'
+
+const reply = (text: string): TranscriptReply => ({ epoch: 'e1', base: 0, transcript: transcript(text) })
 
 const transcript = (text: string): Transcript => ({
   sessionId: 'session',
@@ -23,7 +24,7 @@ const transcript = (text: string): Transcript => ({
 
 describe('TranscriptLoader', () => {
   it('shares an in-flight parse for one revision', async () => {
-    let finish = (_value: Transcript | null): void => {}
+    let finish = (_value: TranscriptReply | null): void => {}
     let parses = 0
     const loader = new TranscriptLoader(
       async () => ({ agent: 'claude', path: '/session.jsonl' }),
@@ -39,8 +40,8 @@ describe('TranscriptLoader', () => {
     expect(second).toBe(first)
     await Promise.resolve()
     expect(parses).toBe(1)
-    finish(transcript('done'))
-    await expect(first).resolves.toEqual(transcript('done'))
+    finish(reply('done'))
+    await expect(first).resolves.toEqual(reply('done'))
   })
 
   it('starts a new parse for a new revision while reusing the resolved path', async () => {
@@ -53,7 +54,7 @@ describe('TranscriptLoader', () => {
       },
       async (source: TranscriptSource) => {
         parsed.push(source.path)
-        return transcript(String(parsed.length))
+        return reply(String(parsed.length))
       }
     )
     await loader.load('session', '1:10')
@@ -72,13 +73,13 @@ describe('TranscriptLoader', () => {
       },
       async () => {
         if (fail) throw new Error('partial write')
-        return transcript('recovered')
+        return reply('recovered')
       }
     )
     await expect(loader.load('session', '1:0')).resolves.toBeNull()
     await expect(loader.load('session', '2:10')).resolves.toBeNull()
     fail = false
-    await expect(loader.load('session', '3:20')).resolves.toEqual(transcript('recovered'))
+    await expect(loader.load('session', '3:20')).resolves.toEqual(reply('recovered'))
   })
 
   it.each(['claude', 'codex'] as const)('recovers a moved %s file in the same request using the real parser', async (agent) => {
@@ -94,25 +95,25 @@ describe('TranscriptLoader', () => {
         ? { type: 'user', uuid: 'one', cwd: '/repo', message: { role: 'user', content: 'Hello' } }
         : { type: 'event_msg', payload: { type: 'user_message', message: 'Hello' } }
       await writeFile(before, JSON.stringify(record) + '\n')
-      const parse = agent === 'claude' ? parseTranscript : parseCodexTranscript
+      const store = new TranscriptTailStore()
       let currentPath = before
       let resolves = 0
       const loader = new TranscriptLoader(async () => {
         resolves += 1
         return { agent, path: currentPath }
-      }, (source) => parse(source.path))
-      expect((await loader.load(id, '1'))?.messages).toHaveLength(1)
+      }, (source, sessionId, have) => store.read(source.agent, source.path, sessionId, have))
+      expect((await loader.load(id, '1'))?.transcript.messages).toHaveLength(1)
       await rename(before, after)
       currentPath = after
       const recovered = await loader.load(id, '2')
-      expect(recovered?.messages[0]?.blocks).toEqual([{ kind: 'text', text: 'Hello' }])
-      expect((await loader.load(id, '3'))?.messages).toHaveLength(1)
+      expect(recovered?.transcript.messages[0]?.blocks).toEqual([{ kind: 'text', text: 'Hello' }])
+      expect((await loader.load(id, '3'))?.transcript.messages).toHaveLength(1)
       expect(resolves).toBe(2)
 
       await rm(after)
       await expect(loader.load(id, '4')).resolves.toBeNull()
       await writeFile(after, JSON.stringify(record) + '\n')
-      expect((await loader.load(id, '5'))?.messages).toHaveLength(1)
+      expect((await loader.load(id, '5'))?.transcript.messages).toHaveLength(1)
       expect(resolves).toBe(4)
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -128,14 +129,14 @@ describe('TranscriptLoader', () => {
     }), async (source) => {
       attempted.push(source.path)
       if (fail) throw new Error('unreadable')
-      return transcript('available')
+      return reply('available')
     })
     await loader.load('session', '1')
     fail = true
     await expect(loader.load('session', '2')).resolves.toBeNull()
     expect(attempted).toEqual(['/path-1.jsonl', '/path-1.jsonl', '/path-2.jsonl'])
     fail = false
-    await expect(loader.load('session', '3')).resolves.toEqual(transcript('available'))
+    await expect(loader.load('session', '3')).resolves.toEqual(reply('available'))
     expect(resolves).toBe(3)
   })
 
@@ -149,14 +150,14 @@ describe('TranscriptLoader', () => {
       parses += 1
       if (parses === 1) return new Promise((_resolve, reject) => { rejectOld = reject })
       if (source.path === '/old.jsonl') throw new Error('moved')
-      return transcript('new')
+      return reply('new')
     })
     const older = loader.load('session', '1')
     await Promise.resolve()
-    await expect(loader.load('session', '2')).resolves.toEqual(transcript('new'))
+    await expect(loader.load('session', '2')).resolves.toEqual(reply('new'))
     rejectOld(new Error('moved'))
     await expect(older).resolves.toBeNull()
-    await expect(loader.load('session', '3')).resolves.toEqual(transcript('new'))
+    await expect(loader.load('session', '3')).resolves.toEqual(reply('new'))
     expect(resolves).toBe(2)
   })
 
@@ -165,7 +166,7 @@ describe('TranscriptLoader', () => {
   // twice. Only CONCURRENT loads at different revisions distinguish them: an unkeyed loader would
   // hand the second caller the first revision's older parse.
   it('does not share a concurrent parse across two different revisions', async () => {
-    const finishers: Array<(value: Transcript | null) => void> = []
+    const finishers: Array<(value: TranscriptReply | null) => void> = []
     const loader = new TranscriptLoader(
       async () => ({ agent: 'claude', path: '/session.jsonl' }),
       () => new Promise((resolve) => finishers.push(resolve))
@@ -177,9 +178,49 @@ describe('TranscriptLoader', () => {
     await Promise.resolve()
     expect(finishers).toHaveLength(2)
 
-    finishers[0](transcript('older'))
-    finishers[1](transcript('newer'))
-    await expect(older).resolves.toEqual(transcript('older'))
-    await expect(newer).resolves.toEqual(transcript('newer'))
+    finishers[0](reply('older'))
+    finishers[1](reply('newer'))
+    await expect(older).resolves.toEqual(reply('older'))
+    await expect(newer).resolves.toEqual(reply('newer'))
+  })
+
+  // A reply is a delta against what one caller holds, so two callers at one revision holding
+  // different counts must not share a read — the second would get a delta from the wrong base.
+  it('shares a read only between callers holding the same messages', async () => {
+    const asked: Array<number | null> = []
+    const finishers: Array<() => void> = []
+    const loader = new TranscriptLoader(
+      async () => ({ agent: 'claude', path: '/session.jsonl' }),
+      (_source, _id, have) => {
+        asked.push(have?.count ?? null)
+        return new Promise((resolve) => finishers.push(() => resolve(reply(String(have?.count)))))
+      }
+    )
+    const a = loader.load('session', '1:10', { epoch: 'e1', count: 2 })
+    const b = loader.load('session', '1:10', { epoch: 'e1', count: 7 })
+    const c = loader.load('session', '1:10', { epoch: 'e1', count: 2 })
+    expect(b).not.toBe(a)
+    expect(c).toBe(a)
+    await Promise.resolve()
+    expect(asked).toEqual([2, 7])
+    for (const finish of finishers) finish()
+    await expect(b).resolves.toEqual(reply('7'))
+  })
+
+  // The same count from another parse is a different holder: a delta cut for one does not fit the other.
+  it('does not share a read between callers holding the same count from different parses', async () => {
+    const asked: Array<string | null> = []
+    const loader = new TranscriptLoader(
+      async () => ({ agent: 'claude', path: '/session.jsonl' }),
+      async (_source, _id, have) => {
+        asked.push(have?.epoch ?? null)
+        return reply(String(have?.epoch))
+      }
+    )
+    const a = loader.load('session', '1:10', { epoch: 'e1', count: 2 })
+    const b = loader.load('session', '1:10', { epoch: 'e2', count: 2 })
+    expect(b).not.toBe(a)
+    await expect(b).resolves.toEqual(reply('e2'))
+    expect(asked).toEqual(['e1', 'e2'])
   })
 })

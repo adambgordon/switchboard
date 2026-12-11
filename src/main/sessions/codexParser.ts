@@ -45,10 +45,12 @@ import type {
   MessageRole,
   Transcript,
   TranscriptBlock,
-  TranscriptMessage
+  TranscriptMessage,
+  TranscriptTail,
+  TranscriptTailKind
 } from '../../shared/types'
 import { isConversationalMessage } from '../../shared/messageCount'
-import { cleanTitle, toPreview } from './parser'
+import { cleanTitle, toPreview, type TranscriptFold } from './parser'
 import { codexNotificationEvent } from './notificationEvent'
 
 /** Default Codex sessions root: `~/.codex/sessions`. */
@@ -110,6 +112,9 @@ function itemType(payload: Record<string, unknown>): string {
   return item != null && typeof item.type === 'string' ? item.type : ''
 }
 
+/** A web search's statuses once it is over, whether it found anything or not. */
+const WEB_SEARCH_ENDED = new Set(['completed', 'failed', 'incomplete'])
+
 /**
  * Does this rollout carry the per-kind `event_msg/user_message` stream? When it does, the
  * `item_completed` envelope's `UserMessage` items must be ignored so a prompt is never read twice.
@@ -121,7 +126,7 @@ function itemType(payload: Record<string, unknown>): string {
  * a rollout as having the per-kind stream and silently drop every one of its human turns: the exact
  * bug this guard exists to prevent.
  */
-function hasLegacyUserStream(lines: readonly string[]): boolean {
+export function hasLegacyUserStream(lines: readonly string[]): boolean {
   return lines.some((line) => {
     if (!line.includes('"user_message"')) return false
     const obj = parseLine(line)
@@ -188,9 +193,31 @@ export function sessionIdFromPath(filePath: string): string {
  * coalesces them into "Codex" / "Result" / "Error" groups exactly like the Claude path.
  */
 export function parseCodexTranscriptText(text: string, sessionId: string): Transcript {
+  const lines = splitLines(text)
+  const fold = createCodexTranscriptFold(sessionId, { allowItemStream: !hasLegacyUserStream(lines) })
+  for (const line of lines) {
+    const obj = parseLine(line)
+    // A full parse already knows which human-turn stream the rollout carries, so it never resets.
+    if (obj) fold.feed(obj)
+  }
+  return { ...fold.snapshot(), messages: [...fold.messages] }
+}
+
+/**
+ * The Codex transcript as an append-only fold (see TranscriptFold in parser.ts). `allowItemStream` is
+ * what a full parse decides up front from the whole rollout: false when it carries the per-kind
+ * `user_message` stream, whose turns win over the envelope's. Fed incrementally, the fold can only
+ * learn that when the first per-kind event arrives. If envelope turns were already emitted by then, a
+ * full parse would have dropped them, so it answers `'reset'` and the caller must start over.
+ */
+export function createCodexTranscriptFold(sessionId: string, opts: { allowItemStream: boolean }): TranscriptFold {
+  let allowItemStream = opts.allowItemStream
+  let emittedItemTurn = false
   let cwd = ''
   let firstUser: string | null = null
+  let tail: TranscriptTail | undefined
   const messages: TranscriptMessage[] = []
+  // Synthetic `c<n>` ids count every message added, so an incremental parse numbers them as a full one.
   let seq = 0
   const add = (
     role: MessageRole,
@@ -205,36 +232,37 @@ export function parseCodexTranscriptText(text: string, sessionId: string): Trans
     messages.push({ uuid, role, userKind, blocks, timestamp, isSidechain: false })
   }
 
-  const lines = splitLines(text)
-  const allowItemStream = !hasLegacyUserStream(lines)
-
-  for (const line of lines) {
-    const obj = parseLine(line)
-    if (!obj) continue
+  const feed = (obj: Record<string, unknown>): 'reset' | void => {
     const payload = asRecord(obj.payload)
-    if (!payload) continue
+    if (!payload) return
     const ts = typeof obj.timestamp === 'string' ? obj.timestamp : null
 
     if (obj.type === 'session_meta' || obj.type === 'turn_context') {
       if (cwd === '' && typeof payload.cwd === 'string' && payload.cwd.length > 0) cwd = payload.cwd
-      continue
+      return
     }
 
     if (obj.type === 'event_msg') {
+      if (payload.type === 'user_message' && allowItemStream) {
+        if (emittedItemTurn) return 'reset'
+        allowItemStream = false
+      }
       const msgText = humanTurnText(payload, allowItemStream)
       if (msgText.trim().length > 0) {
         if (firstUser == null) firstUser = msgText
+        if (payload.type === 'item_completed') emittedItemTurn = true
         add('user', [{ kind: 'text', text: msgText }], ts, 'human')
       }
       // agent_message duplicates the response_item assistant text; every non-UserMessage
       // item_completed likewise mirrors a response_item line; token_count / task_* are not
       // transcript content — all skipped here.
-      continue
+      return
     }
 
-    if (obj.type !== 'response_item') continue
+    if (obj.type !== 'response_item') return
 
     const ptype = payload.type
+    tail = { kind: codexTailKind(payload), at: ts }
     if (ptype === 'message') {
       // Only assistant text. The response_item user/developer messages are injected context
       // (<environment_context>, AGENTS.md, permission blocks); the clean prompt comes from the
@@ -246,7 +274,7 @@ export function parseCodexTranscriptText(text: string, sessionId: string): Trans
           add('assistant', [{ kind: 'text', text: txt }], ts, undefined, id)
         }
       }
-      continue
+      return
     }
 
     if (ptype === 'function_call' || ptype === 'custom_tool_call' || ptype === 'web_search_call') {
@@ -268,8 +296,11 @@ export function parseCodexTranscriptText(text: string, sessionId: string): Trans
           : payload.arguments !== undefined
             ? parseArgs(payload.arguments)
             : (payload.input ?? null)
-      add('assistant', [{ kind: 'tool_use', id, name, input }], ts, undefined, id || undefined)
-      continue
+      // A web search is recorded once it is over and never gets an output record, so its own status is
+      // the only sign it finished.
+      const done = ptype === 'web_search_call' && WEB_SEARCH_ENDED.has(String(payload.status))
+      add('assistant', [{ kind: 'tool_use', id, name, input, ...(done ? { done: true as const } : {}) }], ts, undefined, id || undefined)
+      return
     }
 
     if (ptype === 'function_call_output' || ptype === 'custom_tool_call_output') {
@@ -277,13 +308,32 @@ export function parseCodexTranscriptText(text: string, sessionId: string): Trans
       const text2 = outputText(payload.output)
       const isError = payload.success === false
       add('user', [{ kind: 'tool_result', toolUseId: id, text: text2, isError }], ts, 'tool_result')
-      continue
     }
     // reasoning + any other response_item kind: dropped.
   }
 
-  const title = cleanTitle(firstUser ?? '') || 'Untitled'
-  return { sessionId, agent: 'codex', cwd, title, messages }
+  return {
+    feed,
+    messages,
+    snapshot: () => ({ sessionId, agent: 'codex', cwd, title: cleanTitle(firstUser ?? '') || 'Untitled', tail })
+  }
+}
+
+function codexTailKind(payload: Record<string, unknown>): TranscriptTailKind {
+  switch (payload.type) {
+    case 'reasoning':
+      return 'thinking'
+    case 'message':
+      return payload.role === 'assistant' ? 'text' : payload.role === 'user' ? 'human' : 'other'
+    case 'function_call':
+    case 'custom_tool_call':
+    case 'web_search_call':
+    case 'function_call_output':
+    case 'custom_tool_call_output':
+      return 'tool'
+    default:
+      return 'other'
+  }
 }
 
 /**

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import type { Transcript } from '@shared/types'
+import type { LiveState, Transcript } from '@shared/types'
 import CopyButton from './CopyButton'
 import MessageBlock from './MessageBlock'
 import { Arrow } from './icons'
@@ -7,10 +7,10 @@ import { conversationText } from '../lib/clipboard'
 import { formatCount } from '../lib/format'
 import type { CopyMode } from '../lib/mdCopy'
 import { copySelection } from '../lib/mdCopyDom'
-import { buildTranscript, type TranscriptItem } from '../lib/messageGroups'
+import { extendTranscript, liveProgress, type TranscriptBuild, type TranscriptItem } from '../lib/messageGroups'
 import { attachAutoHideWithin } from '../lib/useAutoHideScrollbar'
 import { useTranscriptSearch } from '../lib/useTranscriptSearch'
-import { anchorPoint, anchoredScrollTop, type AnchorPoint } from '../lib/scrollAnchor'
+import { anchorPoint, anchoredScrollTop, nextVisibleCount, releasesPin, type AnchorPoint } from '../lib/scrollAnchor'
 
 const NOOP = (): void => {}
 
@@ -69,6 +69,10 @@ interface TranscriptViewProps {
   onSearchCount?: (n: number) => void
   /** Preserve eligible Markdown formatting in selections. Preferences → General; default on. */
   markdownCopy?: boolean
+  /** The conversation's live state, the same one its dot shows. While working or asking, its status
+   *  rides in the last run's summary line when the transcript ends in a run, else (working only) in a
+   *  line that ends the list (see liveProgress). */
+  liveState?: LiveState | null
 }
 
 export interface TranscriptScrollState {
@@ -163,7 +167,8 @@ export default function TranscriptView({
   searchQuery = '',
   searchActiveIndex = 0,
   onSearchCount = NOOP,
-  markdownCopy = true
+  markdownCopy = true,
+  liveState = null
 }: TranscriptViewProps): ReactNode {
   const scrollElRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -406,9 +411,9 @@ export default function TranscriptView({
       //  • content GREW beneath a fixed scrollTop (tool results clamping, the window growing) —
       //    scrollTop is UNCHANGED — which must NOT release it.
       // Mistaking the latter for the former lets a single >NEAR_BOTTOM_PX post-pin height settle
-      // latch near=false and strand the view mid-history. So only an actual
-      // decrease releases the pin; an unchanged scrollTop with a gap means re-assert the bottom.
-      if (readerScroll && top < prev - 0.5) {
+      // latch near=false and strand the view mid-history. So only an actual decrease that leaves a
+      // gap releases the pin (see releasesPin); an unchanged scrollTop with a gap means re-assert the bottom.
+      if (readerScroll && releasesPin(top, prev, dist)) {
         nearBottomRef.current = false
       } else if (dist >= NEAR_BOTTOM_PX) {
         el.scrollTop = el.scrollHeight
@@ -634,11 +639,23 @@ export default function TranscriptView({
 
   // Build the ordered render items — same-author sections, each bundling that author's prose beats +
   // tool runs under one header. Memoized on the transcript so search-driven re-renders reuse the same
-  // item objects and MessageBlock's memo holds.
-  const items = useMemo(
-    () => (transcript ? buildTranscript(transcript.messages, transcript.agent) : []),
-    [transcript]
+  // item objects and MessageBlock's memo holds. A transcript that grew from the last one extends its
+  // build, so every finished section keeps its object and only the last one renders again.
+  const buildRef = useRef<TranscriptBuild | null>(null)
+  const build = useMemo(() => {
+    if (!transcript) return null
+    const next = extendTranscript(buildRef.current, transcript.messages, transcript.agent)
+    buildRef.current = next
+    return next
+  }, [transcript])
+  // The live status has one home: the last run's summary when the transcript ends in one, else the
+  // working line after the list (see liveProgress).
+  const tailKind = transcript?.tail?.kind
+  const progress = useMemo(
+    () => (build ? liveProgress(build.items, liveState, tailKind) : { items: [], tail: null }),
+    [build, liveState, tailKind]
   )
+  const items = progress.items
 
   copyCtxRef.current.enabled = markdownCopy
 
@@ -650,6 +667,8 @@ export default function TranscriptView({
   searchingRef.current = searching
   // Reset the window when the conversation changes (render-phase, guarded so it converges next render).
   const winSessionRef = useRef<string | null>(null)
+  // The entry count the window was last sized for.
+  const windowTotalRef = useRef(total)
   if (transcript && winSessionRef.current !== transcript.sessionId) {
     winSessionRef.current = transcript.sessionId
     const saved = scrollStateRef.current.get(transcript.sessionId)
@@ -661,6 +680,14 @@ export default function TranscriptView({
     // Drop any pending scroll-grow bookkeeping from the previous conversation.
     growPendingRef.current = false
     growHeightRef.current = null
+    windowTotalRef.current = total
+  }
+  // Entries arriving at the end must not unmount what sits above a reader who has scrolled up, so the
+  // window grows with them (render-phase, like the reset above, so no frame shows the shorter window).
+  if (transcript && windowTotalRef.current !== total) {
+    const grown = nextVisibleCount(windowTotalRef.current, total, visibleCount, nearBottomRef.current)
+    windowTotalRef.current = total
+    if (grown !== visibleCount) setVisibleCount(grown)
   }
   // The window grows ON SCROLL-UP (handleScroll), never while pinned: prepending chunks while pinned
   // to the bottom, and chasing the bottom through each prepend, shakes the view on open. Search and
@@ -835,6 +862,9 @@ export default function TranscriptView({
               />
             )
           })}
+          {progress.tail !== null ? (
+            <div className="transcript-working">{progress.tail}</div>
+          ) : null}
           {count > 0 ? (
             <footer className="transcript-foot">
               <span className="transcript-foot-rule" aria-hidden="true" />

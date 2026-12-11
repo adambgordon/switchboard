@@ -47,6 +47,7 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
 .message-time,
 .interrupt-note,
 .tool-pending,
+.transcript-working,
 .show-more,
 .transcript-foot-label,
 .md [data-footnote-backref] {
@@ -820,12 +821,18 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
   transition: color var(--dur-fast) var(--ease);
 }
 
-.tool-toggle:hover {
+.tool-toggle:not(.is-inert):hover {
   color: var(--ink-soft);
 }
 
-.tool-toggle:hover .tool-name {
+.tool-toggle:not(.is-inert):hover .tool-name {
   color: var(--ink);
+}
+
+/* A run whose only call is still in flight has nothing to disclose: no pointer and no hover. Its
+   chevron still shows, so the line looks the same before and after it becomes "1 tool call". */
+.tool-toggle.is-inert {
+  cursor: default;
 }
 
 .tool-json,
@@ -1000,6 +1007,18 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
    target — not the full-width row out to the pane edge. */
 .tool-run > summary {
   width: fit-content;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.tool-run > summary > .disclosure-label {
+  flex-shrink: 0;
+}
+
+/* The run's width, for the narrow-column rules after the live suffix below. Nothing inside a run is
+   position: fixed, so the containing block this creates for fixed descendants changes nothing. */
+.tool-run {
+  container-type: inline-size;
 }
 
 /* Successive call+result pairs in a multi-call run get clear separation. */
@@ -1020,6 +1039,69 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
 .tool-pending {
   margin-top: var(--s2);
   color: var(--ink-ghost);
+}
+
+/* The newest call still in flight, riding in its run's summary after the count: one line that truncates
+   (the input summary gives way first, then the name; the status never does), so the call finishing
+   moves nothing below it. Only the call clips, inside its own box: the status sits beside it, never
+   inside a box that could cut it. Neutral ink only: live state is the dot's to show. */
+.tool-run-live {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.tool-live-call {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.tool-live-name,
+.tool-live-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-live-name {
+  flex: 0 1 auto;
+}
+
+.tool-live-detail {
+  flex: 0 1000 auto;
+}
+
+.tool-live-status {
+  flex-shrink: 0;
+}
+
+/* Narrow columns, measured on the run (the pane less the transcript's side padding). As the column
+   narrows, what gives way is, in order: the input summary (by shrinking, above), the call's name, the
+   count's noun, then the count and its separator. The chevron and the status always stay, so the
+   status is never cut and the line stays one line. Only while a call is in flight: a finished run
+   reads "N tool calls" at every width, and the tooltip keeps the noun. */
+@container (max-width: 215px) {
+  .tool-run > summary .tool-live-call {
+    display: none;
+  }
+}
+
+@container (max-width: 190px) {
+  .tool-run > summary:has(.tool-run-live) .tool-noun {
+    display: none;
+  }
+}
+
+@container (max-width: 140px) {
+  .tool-run > summary:has(.tool-run-live) .tool-run-count,
+  .tool-run > summary .tool-run-live > .sb-sep {
+    display: none;
+  }
 }
 
 /* The ↳ output head reads "Result", or "Error" in danger-red when the tool failed (mirrors the red
@@ -1095,6 +1177,15 @@ body.sb-selecting-transcript .sb-pane:not(.sb-selection-owner) .transcript-scrol
   to {
     background-position: -200% 0;
   }
+}
+
+/* While a live turn works with no call running: a quiet line after the last section, in the tool
+   head's type and ink, so it is as tall as the row that replaces it. */
+.transcript-working {
+  flex-shrink: 0;
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--ink-ghost);
 }
 
 .transcript-foot {

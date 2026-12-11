@@ -21,3 +21,23 @@ export function anchoredScrollTop(
 ): number {
   return scrollTop + elTop + point.fraction * elHeight + point.offset - viewTop
 }
+
+/**
+ * How many transcript entries to keep mounted after the list goes from `prevTotal` to `total` entries. The
+ * window is the last `visibleCount` entries, so new entries at the end would push its start forward and
+ * unmount what sits above the reader. Unless the view is pinned to the bottom, the window grows by the
+ * same amount, so its start, and everything above the reader, holds. A pinned view slides with the end.
+ */
+export function nextVisibleCount(prevTotal: number, total: number, visibleCount: number, pinned: boolean): number {
+  if (pinned || total <= prevTotal) return visibleCount
+  return visibleCount + (total - prevTotal)
+}
+
+/**
+ * Whether a scroll releases the bottom pin: the reader moved up AND left a gap below. Content that
+ * shrinks at the bottom (a live turn's working line going away at its end) also moves scrollTop up,
+ * as the browser clamps it to the new end — but leaves the view at the bottom, still pinned.
+ */
+export function releasesPin(top: number, prevTop: number, distToBottom: number): boolean {
+  return top < prevTop - 0.5 && distToBottom >= 1
+}

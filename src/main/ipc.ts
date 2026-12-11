@@ -16,7 +16,7 @@ import {
 import os from 'node:os'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
@@ -36,6 +36,7 @@ import {
   type ConversationMenuAction,
   type ConversationMenuEntry,
   type TabOpenMode,
+  type TranscriptHave,
   type UpdateRunState,
   type WindowInit
 } from '../shared/types'
@@ -52,10 +53,11 @@ import {
 import { transferPty } from './pty/transfer'
 import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
-import { extractMeta, parseTranscript, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
-import { extractCodexMeta, parseCodexTranscript, resolveCodexFile } from './sessions/codexParser'
+import { extractMeta, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
+import { extractCodexMeta, resolveCodexFile } from './sessions/codexParser'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
+import { TranscriptTailStore } from './sessions/transcriptTail'
 import { readParserFingerprint, spawnSessionWorker } from './sessionWorkerHost'
 import { appendCustomTitle } from './sessions/rename'
 import { renameCodexThread } from './sessions/codexRename'
@@ -599,10 +601,16 @@ function emitActive(): void {
 /** Parses session files off the main thread, which also routes every input event to the windows.
  *  Created on first use; falls back to in-process parsing if the worker cannot run. */
 let sessionWorker: SessionWorkerClient | null = null
+/** Transcript reads answered here once the worker has failed over. */
+let inProcessTranscripts: TranscriptTailStore | null = null
 function getSessionWorker(): SessionWorkerClient {
-  sessionWorker ??= new SessionWorkerClient(spawnSessionWorker, (agent, file) =>
-    agent === 'claude' ? extractMeta(file) : extractCodexMeta(file)
-  )
+  sessionWorker ??= new SessionWorkerClient(spawnSessionWorker, {
+    meta: (agent, file) => (agent === 'claude' ? extractMeta(file) : extractCodexMeta(file)),
+    transcript: (job) => {
+      inProcessTranscripts ??= new TranscriptTailStore()
+      return inProcessTranscripts.read(job.agent, job.path, job.sessionId, job.have)
+    }
+  })
   return sessionWorker
 }
 /** The sidebar-metadata cache, kept across launches (see sessions/metaStore). Shared by every
@@ -785,12 +793,47 @@ async function transcriptSource(sessionId: string): Promise<TranscriptSource | n
   return codexPath ? { agent: 'codex', path: codexPath } : null
 }
 
-const transcriptLoader = new TranscriptLoader(
-  transcriptSource,
-  (source) => source.agent === 'claude'
-    ? parseTranscript(source.path)
-    : parseCodexTranscript(source.path)
+const transcriptLoader = new TranscriptLoader(transcriptSource, (source, sessionId, have) =>
+  getSessionWorker().transcript(source.agent, source.path, sessionId, have)
 )
+
+/** The revision each live session's file had at the last tick, so a push goes out only on change. */
+let grewRevisions = new Map<string, string>()
+/** A push still waiting on its stats; the next tick skips rather than stacking more on a slow disk. */
+let pushingGrowth = false
+
+/**
+ * Tell the renderers a live session's file changed, ahead of the index: the index re-parses the file's
+ * metadata before its broadcast carries the new revision, and a Formatted view that waited for it
+ * would trail the agent by that parse. One stat per live session, no parse. Only sessions whose path
+ * a transcript read has already resolved are checked — nobody is viewing the others.
+ */
+async function pushTranscriptGrowth(sessionIds: readonly string[]): Promise<void> {
+  if (pushingGrowth) return
+  pushingGrowth = true
+  try {
+    await statForGrowth(sessionIds)
+  } finally {
+    pushingGrowth = false
+  }
+}
+
+async function statForGrowth(sessionIds: readonly string[]): Promise<void> {
+  const next = new Map<string, string>()
+  await Promise.all(sessionIds.map(async (sessionId) => {
+    const source = transcriptLoader.knownSource(sessionId)
+    if (!source || isHidden(sessionId)) return
+    try {
+      const st = await stat(source.path)
+      const revision = `${st.mtimeMs}:${st.size}`
+      next.set(sessionId, revision)
+      if (grewRevisions.get(sessionId) !== revision) broadcast(IPC.transcriptGrew, sessionId, revision)
+    } catch {
+      // A missing file is the transcript read's to recover; the index will say what it is now.
+    }
+  }))
+  grewRevisions = next
+}
 
 /**
  * A terminal that ended having written nothing leaves no conversation behind — a new session stopped
@@ -802,8 +845,8 @@ function retireIfEmpty(sessionId: string): void {
   const listed = conversationIndex.peek()?.groups.some((g) => g.conversations.some((c) => c.sessionId === sessionId))
   if (listed) return
   void transcriptLoader.load(sessionId, `exit:${Date.now()}`).then(
-    (t) => {
-      if (!t || t.messages.length === 0) navigation.retire(sessionId)
+    (reply) => {
+      if (!reply || reply.transcript.messages.length === 0) navigation.retire(sessionId)
     },
     () => {}
   )
@@ -1042,8 +1085,14 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.sessionsGet, async (_e, sessionId: string, revision: string) => {
     await conversationIndex.get()
     if (isHidden(sessionId)) return null
-    const transcript = await transcriptLoader.load(sessionId, revision)
-    return isHidden(sessionId) ? null : transcript
+    const reply = await transcriptLoader.load(sessionId, revision)
+    return isHidden(sessionId) ? null : reply?.transcript ?? null
+  })
+  ipcMain.handle(IPC.sessionsGetTail, async (_e, sessionId: string, revision: string, have: TranscriptHave | null) => {
+    await conversationIndex.get()
+    if (isHidden(sessionId)) return null
+    const reply = await transcriptLoader.load(sessionId, revision, have)
+    return isHidden(sessionId) ? null : reply
   })
   // Set/clear a conversation's title, then re-index + broadcast IMMEDIATELY so the new title lands in
   // the UI now rather than when the watcher/poll next fires. Dispatch by agent: a Claude session has a
@@ -1444,9 +1493,13 @@ export function registerIpc(): void {
   // makes a truly idle session free; the in-flight guard keeps a slow re-index from stacking.
   let ticking = false
   liveTick = setInterval(() => {
-    if (ticking || !mgr) return
+    if (!mgr) return
     const now = Date.now()
-    if (!mgr.list().some((s) => now - s.lastActivity < LIVE_INDEX_WINDOW_MS)) return
+    const active = mgr.list().filter((s) => now - s.lastActivity < LIVE_INDEX_WINDOW_MS)
+    if (active.length === 0) return
+    // Not behind `ticking`: the push exists so a Formatted view does not wait on a slow re-index.
+    void pushTranscriptGrowth(active.map((s) => s.sessionId))
+    if (ticking) return
     ticking = true
     void reindexAndBroadcast().finally(() => {
       ticking = false

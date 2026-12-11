@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   NO_TRANSCRIPT,
+  ReplyOrder,
   TRANSCRIPT_CACHE_CAP,
   UNINDEXED_REVISION,
   cacheGet,
   cachePut,
+  effectiveRevision,
+  hintRetired,
   isCurrent,
   pendingState,
   shownState,
@@ -164,5 +167,70 @@ describe('shownState', () => {
 
   it('shows a re-enabled view as loading rather than empty', () => {
     expect(shownState(NO_TRANSCRIPT, 'a', true, undefined)).toEqual({ id: 'a', transcript: null, loading: true })
+  })
+})
+
+describe('effectiveRevision', () => {
+  it('uses a pushed revision only while it is newer than the index', () => {
+    expect(effectiveRevision('100:5', '100:9')).toBe('100:9')
+    expect(effectiveRevision('100:5', '101:2')).toBe('101:2')
+  })
+
+  it('keeps the index revision once it has caught up with or passed the push', () => {
+    expect(effectiveRevision('100:9', '100:9')).toBe('100:9')
+    expect(effectiveRevision('101:2', '100:9')).toBe('101:2')
+    expect(effectiveRevision('100:9', '100:5')).toBe('100:9')
+  })
+
+  it('keeps the index revision without a usable push', () => {
+    expect(effectiveRevision('100:5', null)).toBe('100:5')
+    expect(effectiveRevision('100:5', UNINDEXED_REVISION)).toBe('100:5')
+  })
+
+  it('uses a push for a conversation the index has not listed', () => {
+    expect(effectiveRevision(UNINDEXED_REVISION, '100:5')).toBe('100:5')
+  })
+})
+
+describe('hintRetired', () => {
+  it('keeps a push while it is ahead of the index', () => {
+    expect(hintRetired('100:5', '100:9')).toBe(false)
+    expect(hintRetired('100:5', '101:2')).toBe(false)
+  })
+
+  it('drops a push once the index has reached or passed it', () => {
+    expect(hintRetired('100:9', '100:9')).toBe(true)
+    expect(hintRetired('101:2', '100:9')).toBe(true)
+  })
+
+  it('keeps a push for a conversation the index has not listed', () => {
+    expect(hintRetired(UNINDEXED_REVISION, '100:9')).toBe(false)
+  })
+})
+
+describe('ReplyOrder', () => {
+  it('applies replies that land in order, and the latest one even after an earlier one was skipped', () => {
+    const order = new ReplyOrder()
+    const [first, second, third] = [order.next(), order.next(), order.next()]
+    expect(order.accept(first)).toBe(true)
+    expect(order.accept(third)).toBe(true)
+    // The second landed after the third: it is older than what is on screen.
+    expect(order.accept(second)).toBe(false)
+  })
+
+  it('drops an earlier request answering after a later one was applied', () => {
+    const order = new ReplyOrder()
+    const slow = order.next()
+    const fast = order.next()
+    expect(order.accept(fast)).toBe(true)
+    expect(order.accept(slow)).toBe(false)
+  })
+})
+
+describe('the parse a cached transcript came from', () => {
+  it('rides the entry through the cache', () => {
+    const cache = new Map<string, CachedTranscript>()
+    cachePut(cache, 'a', { transcript: transcript('a'), revision: '1:1', epoch: 'e7' })
+    expect(cacheGet(cache, 'a')?.epoch).toBe('e7')
   })
 })

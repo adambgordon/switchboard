@@ -342,7 +342,10 @@ describe('parseTranscript', () => {
           uuid: 'a',
           isSidechain: false,
           cwd: CWD,
-          message: { role: 'assistant', content: [{ type: 'text', text: 'answer' }] }
+          message: {
+            role: 'assistant',
+            content: [{ type: 'thinking', thinking: 'so', signature: 's' }, { type: 'text', text: 'answer' }]
+          }
         }
       ]),
       'utf8'
@@ -350,6 +353,8 @@ describe('parseTranscript', () => {
     const t = await parseTranscript(file)
     // The thinking-only message yields no blocks → dropped; the real answer remains.
     expect(t.messages.map((m) => m.uuid)).toEqual(['p', 'a'])
+    // Narration alongside thinking is what shows, so the tail reads as text, not thinking.
+    expect(t.tail?.kind).toBe('text')
   })
 
   it('drops the /compact summary line (not a typed prompt)', async () => {
@@ -383,6 +388,37 @@ describe('parseTranscript', () => {
     const t = await parseTranscript(file)
     // The summary is machine-injected continuation context, not a user turn → dropped from the view.
     expect(t.messages.map((m) => m.uuid)).toEqual(['p', 'a'])
+  })
+
+  it('reports a thinking-only last main-chain line as the tail, though the line itself is dropped', async () => {
+    const file = path.join(tmpDir, `${randomUUID()}.jsonl`)
+    await writeFile(
+      file,
+      jsonl([
+        { type: 'user', uuid: 'p', isSidechain: false, cwd: CWD, message: { role: 'user', content: 'a question' } },
+        { type: 'assistant', uuid: 'a', isSidechain: false, timestamp: '2026-01-01T00:00:05.000Z',
+          message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }] } }
+      ]),
+      'utf8'
+    )
+    const t = await parseTranscript(file)
+    expect(t.messages.map((m) => m.uuid)).toEqual(['p'])
+    expect(t.tail).toEqual({ kind: 'thinking', at: '2026-01-01T00:00:05.000Z' })
+  })
+
+  it('never lets a sidechain line move the tail', async () => {
+    const file = path.join(tmpDir, `${randomUUID()}.jsonl`)
+    await writeFile(
+      file,
+      jsonl([
+        { type: 'assistant', uuid: 'a', isSidechain: false, timestamp: '2026-01-01T00:00:01.000Z',
+          message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Task', input: {} }] } },
+        { type: 'assistant', uuid: 's', isSidechain: true, timestamp: '2026-01-01T00:00:02.000Z',
+          message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'sub' }] } }
+      ]),
+      'utf8'
+    )
+    expect((await parseTranscript(file)).tail).toEqual({ kind: 'tool', at: '2026-01-01T00:00:01.000Z' })
   })
 
   it('propagates file-read errors so the loader can invalidate a stale path', async () => {

@@ -36,7 +36,8 @@ export type AgentAvailability = Record<AgentKind, boolean>
 /** A content block within a message, normalized for read-only rendering. */
 export type TranscriptBlock =
   | { kind: 'text'; text: string }
-  | { kind: 'tool_use'; id: string; name: string; input: unknown }
+  /** `done`: the call finished with no result record of its own to say so (a Codex web search). */
+  | { kind: 'tool_use'; id: string; name: string; input: unknown; done?: true }
   | { kind: 'tool_result'; toolUseId: string; text: string; isError: boolean }
   | { kind: 'image'; alt: string }
 
@@ -198,6 +199,35 @@ export interface Transcript {
   cwd: string
   title: string
   messages: TranscriptMessage[]
+  /** What the newest main-chain line was, including lines the view drops (thinking), so a live view
+   *  can say whether the agent is thinking or working between blocks. For Codex, the newest
+   *  `response_item` (its human turns arrive as events and do not move it). */
+  tail?: TranscriptTail
+}
+
+export type TranscriptTailKind = 'thinking' | 'tool' | 'text' | 'human' | 'other'
+
+export interface TranscriptTail {
+  kind: TranscriptTailKind
+  /** The line's ISO 8601 timestamp, or null if it had none. */
+  at: string | null
+}
+
+/** What a renderer already holds of a transcript: the parse it came from and how many messages. */
+export interface TranscriptHave {
+  epoch: string
+  count: number
+}
+
+/**
+ * A transcript read. `transcript.messages` holds only the messages from index `base` on, so a reply
+ * to a renderer that already holds `base` messages of the same `epoch` carries just what is new. A
+ * new epoch means the parse restarted, and `base` is then 0.
+ */
+export interface TranscriptReply {
+  epoch: string
+  base: number
+  transcript: Transcript
 }
 
 /** Conversations grouped by exact cwd (the sidebar's primary structure). */
@@ -371,6 +401,8 @@ export interface PtySnapshot {
 export const IPC = {
   sessionsList: 'sessions:list',
   sessionsGet: 'sessions:get',
+  sessionsGetTail: 'sessions:getTail',
+  transcriptGrew: 'sessions:transcriptGrew', // push: a live session's file changed, ahead of the index
   sessionsRename: 'sessions:rename', // renderer -> main: set/clear a conversation's custom title
   sessionsChanged: 'sessions:changed', // push
   ptyResume: 'pty:resume',
@@ -622,6 +654,11 @@ export interface SwitchboardApi {
   // --- conversations (read-only) ---
   listConversations(): Promise<ConversationIndexSnapshot>
   getTranscript(sessionId: string, revision: string): Promise<Transcript | null>
+  /** The transcript as a delta against what the caller holds (`have`), or in full for a null `have`
+   *  or a restarted parse. */
+  getTranscriptTail(sessionId: string, revision: string, have: TranscriptHave | null): Promise<TranscriptReply | null>
+  /** A live session's file changed: its new revision, pushed before the index re-parses its metadata. */
+  onTranscriptGrew(cb: (sessionId: string, revision: string) => void): () => void
   /** Subscribe to live re-indexes (file watcher). Returns an unsubscribe fn. */
   onSessionsChanged(cb: (snapshot: ConversationIndexSnapshot) => void): () => void
   /**

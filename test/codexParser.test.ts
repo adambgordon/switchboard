@@ -405,6 +405,49 @@ describe('parseCodexTranscriptText', () => {
  * human turn — without it the sidebar preview, the message count, `firstActivityAt`, and every
  * human turn in the Formatted view all go missing.
  */
+describe('transcript tail', () => {
+  const head = { timestamp: TS, type: 'session_meta', payload: { cwd: '/w', originator: 'codex-tui' } }
+  const reasoning = { timestamp: TS2, type: 'response_item', payload: { type: 'reasoning', summary: [] } }
+  const call = {
+    timestamp: TS3,
+    type: 'response_item',
+    payload: { type: 'function_call', name: 'exec', call_id: 'k1', arguments: '{}' }
+  }
+
+  it('reads reasoning, which the transcript drops, as thinking', () => {
+    const t = parseCodexTranscriptText(jsonl([head, reasoning]), 'abc')
+    expect(t.messages).toEqual([])
+    expect(t.tail).toEqual({ kind: 'thinking', at: TS2 })
+  })
+
+  it('moves to the call that follows the reasoning', () => {
+    expect(parseCodexTranscriptText(jsonl([head, reasoning, call]), 'abc').tail).toEqual({ kind: 'tool', at: TS3 })
+  })
+
+  it('marks a completed web search done, since no output record will follow it', () => {
+    const search = (status?: string): object => ({
+      timestamp: TS2,
+      type: 'response_item',
+      payload: { type: 'web_search_call', id: 'ws1', ...(status ? { status } : {}), action: { type: 'search', query: 'q' } }
+    })
+    const block = (status?: string): unknown =>
+      parseCodexTranscriptText(jsonl([head, search(status)]), 'abc').messages[0]?.blocks[0]
+    expect(block('completed')).toMatchObject({ kind: 'tool_use', name: 'web_search', done: true })
+    // A search that ended without results is over too, and gets no output record either.
+    expect(block('failed')).toMatchObject({ done: true })
+    expect(block('incomplete')).toMatchObject({ done: true })
+    expect(block('in_progress')).not.toHaveProperty('done')
+    expect(block()).not.toHaveProperty('done')
+    // Other calls can say completed well before their output is written, which is what ends them.
+    const custom = {
+      timestamp: TS2,
+      type: 'response_item',
+      payload: { type: 'custom_tool_call', status: 'completed', call_id: 'c1', name: 'apply_patch', input: 'patch' }
+    }
+    expect(parseCodexTranscriptText(jsonl([head, custom]), 'abc').messages[0]?.blocks[0]).not.toHaveProperty('done')
+  })
+})
+
 describe('item_completed envelope', () => {
   const CWD = '/Users/dev/foo'
   /** Minimal in-progress turn (no task_complete, so the clock isn't overwritten by the boundary). */
