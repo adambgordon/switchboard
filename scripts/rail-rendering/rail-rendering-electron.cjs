@@ -1694,7 +1694,7 @@ CHECKS['15-head-fit'] = async () => {
     await send('mouseMoved', noOp.x, noOp.y)
     await release()
     expectWidth(failures, 'round-trip drag preserves choice', (await savedLayout()).paneWidth, chosen, 0)
-    // Hide the rail during a drag, as ⌘B can. Mouseup still reaches the divider's window listener.
+    // Hide the rail during a drag, as the title-bar button can. Mouseup still reaches the divider's window listener.
     const hiding = await grabRail()
     await send('mouseMoved', hiding.x + 20, hiding.y)
     await frames()

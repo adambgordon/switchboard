@@ -45,7 +45,8 @@ export interface Layout extends LayoutState {
 export interface LayoutOptions {
   /**
    * Start with the rail collapsed regardless of what is stored — a window opened to show one
-   * conversation. Applied to the initial state only, so ⌘B still works normally afterwards.
+   * conversation. Applied to the initial state only, so the sidebar button still works normally
+   * afterwards.
    */
   collapseRail?: boolean
   /**

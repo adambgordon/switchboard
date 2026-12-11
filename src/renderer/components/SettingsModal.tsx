@@ -203,7 +203,6 @@ function groupsFor(tabsEnabled: boolean, markdownCopy: boolean): Group[] {
       items: [
         { keys: ['⌘Q'], desc: 'Quit — ends all live sessions' },
         { keys: [tabsEnabled ? '⇧⌘W' : '⌘W'], desc: 'Close window' },
-        { keys: ['⌘B'], desc: 'Toggle the sidebar' },
         { keys: ['⌘+', '⌘−'], desc: 'Zoom in / out' },
         { keys: ['⌘0'], desc: 'Reset zoom' },
         { keys: ['⌘R'], desc: 'Refresh the terminal (does not reload)' },

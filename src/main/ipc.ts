@@ -1377,8 +1377,9 @@ export function registerIpc(): void {
   // The ⌘W fallback: the renderer asks for its own window to close when it has no tab to close.
   ipcMain.on(IPC.windowClose, (e) => BrowserWindow.fromWebContents(e.sender)?.close())
   // Open one or more conversations in a new window — the same app with the rail hidden, the browser
-  // one ⌘B away, rather than a second cut-down shell that would have to reimplement it. A group moved
-  // here lands in ONE window holding all of them, not one window each.
+  // one click on the title bar's sidebar button away, rather than a second cut-down shell that would
+  // have to reimplement it. A group moved here lands in ONE window holding all of them, not one
+  // window each.
   ipcMain.on(IPC.windowOpenConversation, (e, value: unknown) => {
     const parsed = parseTabDragPayload(value)
     const payload = parsed ? visibleTabDrag(parsed, hiddenSessionIds) : null
@@ -1392,8 +1393,8 @@ export function registerIpc(): void {
     if (opened) claimTabsForWindow(opened.webContents.id, payload.sessionIds)
   })
   // ⇧⌘N: a fresh window onto the new-conversation chooser, with the rail hidden like any other window
-  // beyond the first — ⌘B brings it back. `preselect` is the sender's folder, so "new window here" starts
-  // where the user was.
+  // beyond the first — the title bar's sidebar button brings it back. `preselect` is the sender's
+  // folder, so "new window here" starts where the user was.
   // Given an agent too, the window starts that conversation rather than offering the chooser.
   ipcMain.on(IPC.windowOpenNew, (_e, preselect: unknown, agent: unknown) => {
     const dir = typeof preselect === 'string' ? preselect : null

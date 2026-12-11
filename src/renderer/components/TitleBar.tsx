@@ -76,7 +76,7 @@ export default function TitleBar({
       <button
         className={`sb-panel-toggle${paneCollapsed ? '' : ' active'}`}
         onClick={onTogglePane}
-        data-tip={`${paneCollapsed ? 'Show' : 'Hide'} pane (⌘B)`}
+        data-tip={`${paneCollapsed ? 'Show' : 'Hide'} pane`}
         aria-label={`${paneCollapsed ? 'Show' : 'Hide'} pane`}
         aria-pressed={!paneCollapsed}
       >
