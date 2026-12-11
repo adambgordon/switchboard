@@ -80,5 +80,10 @@ export function bootPayloadFor(
   sessionId: string,
   permissionMode?: string | null
 ): string {
-  return `${CLEAR_LINE}${bootCommandFor(agent, origin, sessionId, permissionMode)}\r`
+  return bootPayloadForCommand(bootCommandFor(agent, origin, sessionId, permissionMode))
+}
+
+/** The boot bytes for a command already built by `bootCommandFor`. */
+export function bootPayloadForCommand(command: string): string {
+  return `${CLEAR_LINE}${command}\r`
 }

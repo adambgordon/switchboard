@@ -11,7 +11,8 @@ import {
 } from '../../shared/types'
 import { inputRequestedAt, resolveTurnActivity, type TurnSnapshot } from '../../shared/turnActivity'
 import { cleanAgentEnv } from './agentEnv'
-import { bootPayloadFor } from './bootCommand'
+import { bootCommandFor, bootPayloadForCommand } from './bootCommand'
+import { ensureZshShim, historyShimEnv } from './shellHistory'
 import { chooseEvictionTargets } from './evictionPolicy'
 import {
   resolveCodexBindings,
@@ -166,6 +167,8 @@ export class PtyManager extends EventEmitter {
   /** Maps a cwd to its project (see projectRoot.ts). Must be synchronous: spawn announces its session
    *  before returning, and that first broadcast already carries `projectRoot`. */
   private readonly resolveProjectRoot: (cwd: string, origin: 'resume' | 'new') => string
+  /** Where a zsh terminal's `ZDOTDIR` shim lives (see shellHistory.ts); unset starts zsh as-is. */
+  private readonly zshShimDir: string | undefined
 
   constructor(
     opts: {
@@ -173,10 +176,12 @@ export class PtyManager extends EventEmitter {
       ownsClaude?: (pid: number, id: string) => Promise<boolean>
       claudeParkedJobs?: ParkedJobOptions
       resolveProjectRoot?: (cwd: string, origin: 'resume' | 'new') => string
+      zshShimDir?: string
     } = {}
   ) {
     super()
     this.resolveProjectRoot = opts.resolveProjectRoot ?? ((cwd) => cwd)
+    this.zshShimDir = opts.zshShimDir
     this.ownsClaude = opts.ownsClaude ?? ((pid, id) => ownsClaudeNotification(pid, id, opts.claudeParkedJobs?.sessionsRoot))
     this.fakeParkedJob =
       process.env.SWITCHBOARD_FAKE_PARKED === '1'
@@ -692,18 +697,25 @@ export class PtyManager extends EventEmitter {
 
     const shell = process.env.SHELL || '/bin/zsh'
     const ptyId = randomUUID()
+    // Built once: the line typed at boot and the line zsh is told to keep out of history must be the
+    // same string, or the filter misses and the launch line lands in the user's history.
+    const bootCommand = bootCommandFor(o.agent, o.origin, o.sessionId, o.permissionMode)
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...cleanAgentEnv(),
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      // a breadcrumb so a shell rc can special-case Switchboard if desired
+      SWITCHBOARD: '1'
+    }
+    // Point zsh at the shim only once it is on disk: a ZDOTDIR without its .zshenv would skip every
+    // user startup file, and with them the PATH that finds the agent.
+    const shimDir = this.zshShimDir && ensureZshShim(this.zshShimDir) ? this.zshShimDir : null
     const proc = pty.spawn(shell, ['-l', '-i'], {
       name: 'xterm-256color',
       cols: 80,
       rows: 30,
       cwd: o.cwd,
-      env: {
-        ...cleanAgentEnv(),
-        TERM: 'xterm-256color',
-        COLORTERM: 'truecolor',
-        // a breadcrumb so a shell rc can special-case Switchboard if desired
-        SWITCHBOARD: '1'
-      }
+      env: { ...baseEnv, ...historyShimEnv(shell, baseEnv, bootCommand, shimDir) }
     })
 
     const now = Date.now()
@@ -746,7 +758,7 @@ export class PtyManager extends EventEmitter {
       // Clear any stray content on the shell's input line (a recalled-history line from an up-arrow,
       // or a keystroke typed in the brief window before boot) before typing the command, so nothing
       // fuses onto it; the trailing \r submits. See bootPayloadFor.
-      proc.write(bootPayloadFor(o.agent, o.origin, o.sessionId, o.permissionMode))
+      proc.write(bootPayloadForCommand(bootCommand))
     }
     // Boot claude only once the shell is ready (first output) AND the renderer has sized the PTY
     // (first resize). Booting earlier starts claude's resume replay at the 80×30 spawn default; the
