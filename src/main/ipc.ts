@@ -206,13 +206,6 @@ const navigation = new NavigationCoordinator({
       win.focus()
     }
   },
-  restoreTerminal: (windowId, sessionId, current) => {
-    const pty = mgr?.findBySession(sessionId)
-    if (!pty) return Promise.resolve(false)
-    return transferTerminal(pty.ptyId, windowId, () =>
-      current() && mgr?.findBySession(sessionId)?.ptyId === pty.ptyId
-    )
-  },
   changed: (availability) => { broadcast(IPC.navigationStateChanged, availability) }
 })
 

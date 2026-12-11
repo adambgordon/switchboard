@@ -77,9 +77,9 @@ describe('initializing a new conversation window', () => {
       ownerOf: id => id === A ? 1 : undefined, exists: id => id === 1 || id === 2,
       activate: (_id, command) => activated.push(command),
       cancel: (_id, request) => canceled.push(request), focus: id => focused.push(id),
-      changed: () => {}, restoreTerminal: async () => false
+      changed: () => {}
     })
-    nav.report(1, { sessionId: B, view: 'terminal' }, true)
+    nav.report(1, { sessionId: B }, true)
     nav.report(2, null, true)
     nav.reveal(2, A, 'persistent', 'notification')
     expect(activated).toHaveLength(1)
@@ -92,7 +92,7 @@ describe('initializing a new conversation window', () => {
       }
     })
     nav.report(2, null, false)
-    nav.complete(1, activated[0].requestId, { sessionId: A, view: 'terminal' })
+    nav.complete(1, activated[0].requestId, { sessionId: A })
     expect(model.panes[0].tabs).toEqual([t(X)])
     expect(activeTabId(model)).toBe(X)
     expect(canceled).toEqual([])

@@ -32,7 +32,6 @@ export function useAppNavigation(
         return
       }
       generation.current += 1
-      visits.chosen = null
       pending.current = command
       apply.current?.(command)
       // An already-active tab still needs a committed acknowledgment.
@@ -55,7 +54,7 @@ export function useAppNavigation(
     }
   }, [hidden])
 
-  const beginVisit = useCallback((destination: NavigationVisit | null | 'new-window' = null) => {
+  const beginVisit = useCallback((destination: 'new-window' | null = null) => {
     pending.current = null
     visits.begin(destination)
     const started = ++generation.current
@@ -68,7 +67,6 @@ export function useAppNavigation(
 
   const go = useCallback((direction: -1 | 1) => {
     generation.current += 1
-    visits.chosen = null
     window.api.stepNavigation(direction)
   }, [visits])
 
@@ -77,10 +75,10 @@ export function useAppNavigation(
     visits.rekey(from, to)
   }, [visits])
 
-  const report = useCallback((visit: NavigationVisit | null, terminalAvailable: boolean) => {
+  const report = useCallback((visit: NavigationVisit | null) => {
     const command = pending.current
     if (command) {
-      return finishNavigation(command, visit, terminalAvailable, () => {
+      return finishNavigation(command, visit, () => {
         pending.current = null
         visits.acknowledge(visit)
         window.api.completeNavigation(command.requestId, visit)
