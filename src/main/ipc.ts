@@ -1008,7 +1008,9 @@ export function registerIpc(): void {
     // A resumed conversation is always indexed, so its row takes its folder from the index, never from
     // its terminal — and its cwd may sit on a volume the index could not verify. So only a new session
     // walks; a resume reads what the index already resolved, without touching the disk.
-    resolveProjectRoot: (cwd, origin) => getProjectRoots().resolve(cwd, origin === 'new').root
+    resolveProjectRoot: (cwd, origin) => getProjectRoots().resolve(cwd, origin === 'new').root,
+    // Keeps the typed launch line out of a zsh user's history (see pty/shellHistory.ts).
+    zshShimDir: join(app.getPath('userData'), 'zsh')
   })
   mgr.on('data', (ptyId: string, data: string) =>
     sendToWindow(ptyOwner.get(ptyId) ?? null, IPC.ptyData, ptyId, data)

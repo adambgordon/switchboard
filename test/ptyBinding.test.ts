@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 /**
  * Cover for the ORCHESTRATION around Codex identity — the seam the pure `codexIdentity` tests can't
@@ -24,6 +27,8 @@ const ptyPids = vi.hoisted(() => ({
   resizes: [] as Array<{ index: number; cols: number; rows: number }>,
   flows: [] as Array<{ index: number; action: 'pause' | 'resume' }>,
   writes: [] as Array<{ index: number; data: string }>,
+  /** The env each PTY was spawned with, by spawn index. */
+  envs: [] as Array<Record<string, string | undefined>>,
   spawns: 0,
   /** Each PTY's onData callback, by spawn index — lets a test push real terminal output so runtime
    *  state (an OSC input-request timestamp) can be SET before asserting that a correction clears it.
@@ -31,8 +36,9 @@ const ptyPids = vi.hoisted(() => ({
   feeds: [] as ((data: string) => void)[]
 }))
 vi.mock('node-pty', () => ({
-  spawn: () => {
+  spawn: (_file: string, _args: string[], opts: { env: Record<string, string | undefined> }) => {
     const index = ptyPids.spawns++
+    ptyPids.envs[index] = opts.env
     ptyPids.table.set(index, 1000 + index)
     ptyPids.sizes.set(index, { cols: 80, rows: 30 })
     // `kill()` fires the exit callback, as a real pty does — that's what makes the manager drop the
@@ -119,6 +125,7 @@ describe('PtyManager Codex identity probing', () => {
     ptyPids.resizes = []
     ptyPids.flows = []
     ptyPids.writes = []
+    ptyPids.envs = []
     ptyPids.spawns = 0
     ptyPids.feeds = []
     calls = []
@@ -178,6 +185,64 @@ describe('PtyManager Codex identity probing', () => {
     ptyPids.feeds[0]('$ ')
     mgr.resize(live.ptyId, 100, 40)
     expect(ptyPids.writes).toEqual([{ index: 0, data: `\x05\x15claude --resume ${S1} --permission-mode ${mode}\r` }])
+  })
+
+  describe('zsh history shim', () => {
+    let dir: string
+    let savedShell: string | undefined
+    let savedZdotdir: string | undefined
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'sb-pty-shim-'))
+      savedShell = process.env.SHELL
+      savedZdotdir = process.env.ZDOTDIR
+      process.env.SHELL = '/bin/zsh'
+      delete process.env.ZDOTDIR
+    })
+    afterEach(() => {
+      if (savedShell === undefined) delete process.env.SHELL
+      else process.env.SHELL = savedShell
+      if (savedZdotdir === undefined) delete process.env.ZDOTDIR
+      else process.env.ZDOTDIR = savedZdotdir
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    it('tells zsh to drop exactly the line it then types', () => {
+      const shim = join(dir, 'zsh')
+      // An inherited ZDOTDIR must not win over the shim's, or zsh skips the shim entirely.
+      process.env.ZDOTDIR = '/Users/example/.config/zsh'
+      const m = new PtyManager({ resolveBindings: resolver, zshShimDir: shim })
+      // A resume WITH a permission mode, so a filter line rebuilt from fewer inputs than the typed one
+      // comes out different.
+      const live = m.resume(S1, CWD, 'claude', 'T', undefined, 'manual')
+      ptyPids.feeds[0]('$ ')
+      m.resize(live.ptyId, 100, 40)
+      const typed = ptyPids.writes[0].data
+      expect(typed).toBe(`\x05\x15claude --resume ${S1} --permission-mode manual\r`)
+      expect(ptyPids.envs[0].SWITCHBOARD_BOOT_LINE).toBe(typed.slice(2, -1))
+      expect(ptyPids.envs[0].ZDOTDIR).toBe(shim)
+      expect(ptyPids.envs[0].SWITCHBOARD_ORIG_ZDOTDIR).toBe('/Users/example/.config/zsh')
+      m.killAll()
+    })
+
+    it('leaves a non-zsh shell environment alone even with a shim available', () => {
+      process.env.SHELL = '/bin/bash'
+      const m = new PtyManager({ resolveBindings: resolver, zshShimDir: join(dir, 'zsh') })
+      m.startNew(CWD, 'claude')
+      expect(ptyPids.envs[0].ZDOTDIR).toBeUndefined()
+      expect(ptyPids.envs[0].SWITCHBOARD_BOOT_LINE).toBeUndefined()
+      m.killAll()
+    })
+
+    it('starts zsh without the shim when it cannot be written', () => {
+      const blocked = join(dir, 'zsh')
+      writeFileSync(blocked, 'a file where the shim directory should be')
+      const m = new PtyManager({ resolveBindings: resolver, zshShimDir: blocked })
+      m.startNew(CWD, 'claude')
+      expect(ptyPids.envs[0].ZDOTDIR).toBeUndefined()
+      expect(ptyPids.envs[0].SWITCHBOARD_BOOT_LINE).toBeUndefined()
+      m.killAll()
+    })
   })
 
   describe('repaint', () => {
