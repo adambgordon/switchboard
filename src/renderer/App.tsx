@@ -60,6 +60,7 @@ import {
 import { bindActions, boundTabAdoption, type PendingBoundTab } from './lib/bindPolicy'
 import { deferredResumeAction } from './lib/deferredResume'
 import { viewToggleAction } from './lib/viewToggle'
+import { landingView } from './lib/conversationView'
 import { useTabLayout } from './lib/useTabLayout'
 import {
   canPersistTabWorkspace,
@@ -240,10 +241,11 @@ export default function App() {
   // While an update is ready or needs the user, Preferences opens where its one action is.
   const preferencesHome = updates.needsAttention ? 'updates' : 'appearance'
   const focused = useWindowFocus()
-  // A window opened to show one conversation. It is the same app with the rail hidden — ⌘B brings the
-  // browser back — rather than a second, cut-down shell. `persist: false` is load-bearing: layout
-  // lives in localStorage, which every window of the app shares, so a detached window writing its
-  // collapsed rail there would hand that state to the browser window on the next launch.
+  // A window opened to show one conversation. It is the same app with the rail hidden — the title
+  // bar's sidebar button brings the browser back — rather than a second, cut-down shell.
+  // `persist: false` is load-bearing: layout lives in localStorage, which every window of the app
+  // shares, so a detached window writing its collapsed rail there would hand that state to the
+  // browser window on the next launch.
   // Optional-chained on purpose: the preload does not hot-reload, so a dev instance still running an
   // older preload has no `sbWindow`, and reading it unguarded would throw here and white-screen the
   // whole app rather than simply behaving like an ordinary window.
@@ -918,9 +920,6 @@ export default function App() {
         : pty.ownedHere
           ? 'other-pane'
           : 'claimable'
-    const requested: ConversationView = id
-      ? viewBySession[id] ?? (pty ? 'terminal' : 'transcript')
-      : 'transcript'
     return {
       pane,
       id,
@@ -928,7 +927,7 @@ export default function App() {
       meta,
       pty,
       terminalAt,
-      view: (requested === 'terminal' && ownsTerminal ? 'terminal' : 'transcript') as ConversationView,
+      view: id ? landingView(viewBySession[id], !!pty, ownsTerminal) : 'transcript' as ConversationView,
       title: pty ? displayTitleForRow(pty, meta ?? synthMeta(pty)) : meta?.title ?? 'Conversation',
       cwd: meta?.cwd ?? pty?.cwd ?? ''
     }
@@ -969,8 +968,7 @@ export default function App() {
     // A chooser is a tab too, so it counts as viewed, though it is no conversation to report.
     const tabId = focusedView.chooser ?? id
     if (tabId) recentRef.current = touchRecent(recentRef.current, tabId)
-    const view = id && findPriorTerminalIdsRef.current.has(id) ? 'terminal' : focusedView.view
-    const read = reportNavigation(id ? { sessionId: id, view } : null, focusedView.terminalAt === 'here')
+    const read = reportNavigation(id ? { sessionId: id } : null)
     applyNotificationLanding(read, setTabSelection, setRailPicks, markReadIfLinked)
   })
 
@@ -1372,7 +1370,9 @@ export default function App() {
   }, [setSessionView])
 
   const chooseSessionView = useCallback((id: string, view: ConversationView) => {
-    beginVisit({ sessionId: id, view })
+    // Still a local intent (it invalidates late claim callbacks and a pending step), though the
+    // report that follows names the same conversation, so history gains no stop.
+    beginVisit()
     if (view === 'terminal') closeFind()
     findPriorTerminalIdsRef.current.delete(id)
     setSessionView(id, view)
@@ -1389,7 +1389,6 @@ export default function App() {
     },
     closeFind,
     openTab: (id, mode) => panes.openTab(id, effectiveTabOpenMode(tabsEnabledRef.current, mode)),
-    setView: setSessionView,
     focus: requestFocus
   })
 
@@ -2553,9 +2552,6 @@ export default function App() {
           setFindOpen(true)
           setFindFocusReq((n) => n + 1)
         }
-      } else if (mod && e.code === 'KeyB') {
-        e.preventDefault()
-        togglePane()
       } else if (mod && e.altKey && (e.code === 'ArrowDown' || e.code === 'ArrowUp')) {
         // ⌥⌘↓ / ⌥⌘↑ — switch to the next / previous conversation (Chrome-tab style) and focus the
         // main pane on its remembered surface (a never-opened live session defaults to Terminal;

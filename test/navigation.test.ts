@@ -1,21 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { NavigationCoordinator, type NavigationHost } from '../src/main/navigation'
+import { NavigationCoordinator } from '../src/main/navigation'
 import { NotificationRestore } from '../src/main/notificationRestore'
 import { activateNavigation, applyNotificationLanding, finishNavigation, WindowVisits } from '../src/renderer/lib/navigationActivation'
 import { NO_PICKS, togglePick } from '../src/renderer/lib/railSelection'
 import { NO_SELECTION, toggleSelected } from '../src/renderer/lib/tabSelection'
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from '../src/shared/navigation'
 
-const v = (sessionId: string, view: NavigationVisit['view'] = 'transcript'): NavigationVisit => ({ sessionId, view })
-const flush = async () => { await Promise.resolve(); await Promise.resolve() }
+const v = (sessionId: string): NavigationVisit => ({ sessionId })
 
-function harness(restore?: NavigationHost['restoreTerminal'], immediateFocus = true) {
+function harness(immediateFocus = true) {
   const owners = new Map([['A', 1], ['B', 2], ['C', 3]])
   const live = new Set([1, 2, 3])
   const commands: Array<{ windowId: number; command: NavigationCommand }> = []
   const cancels: Array<[number, number]> = []
   const focuses: number[] = []
-  const restores: string[] = []
   const changes: NavigationAvailability[] = []
   const nav = new NavigationCoordinator({
     ownerOf: (id) => owners.get(id),
@@ -23,16 +21,15 @@ function harness(restore?: NavigationHost['restoreTerminal'], immediateFocus = t
     activate: (windowId, command) => commands.push({ windowId, command: { ...command } }),
     cancel: (id, token) => { cancels.push([id, token]) },
     focus: (id) => { focuses.push(id); if (immediateFocus) nav.focused(id) },
-    restoreTerminal: restore ?? (async (_id, sessionId) => { restores.push(sessionId); return true }),
     changed: (availability) => { changes.push({ ...availability }) }
   })
   const ack = (sent = commands.at(-1)!) => {
-    nav.complete(sent.windowId, sent.command.requestId, v(sent.command.sessionId, sent.command.view ?? 'transcript'))
+    nav.complete(sent.windowId, sent.command.requestId, v(sent.command.sessionId))
   }
   const seed = () => {
-    nav.report(1, v('A'), true); nav.report(2, v('B', 'terminal'), true); nav.report(3, v('C'), true)
+    nav.report(1, v('A'), true); nav.report(2, v('B'), true); nav.report(3, v('C'), true)
   }
-  return { nav, owners, live, commands, cancels, focuses, restores, changes, ack, seed }
+  return { nav, owners, live, commands, cancels, focuses, changes, ack, seed }
 }
 
 describe('NavigationCoordinator', () => {
@@ -102,8 +99,8 @@ describe('NavigationCoordinator', () => {
     expect(h.focuses).toEqual([1])
   })
 
-  it('opens a separate chooser without turning a replay fallback into a visit or accepting an older activation', async () => {
-    const h = harness(async () => false)
+  it('opens a separate chooser without turning a replay into a visit or accepting an older activation', () => {
+    const h = harness()
     const source = new WindowVisits()
     const hidden = new Set<string>()
     const report = (visit: NavigationVisit) => {
@@ -117,10 +114,9 @@ describe('NavigationCoordinator', () => {
     h.owners.set('B', 1)
     h.owners.set('C', 1)
     h.nav.focused(1)
-    report(v('A')); report(v('B', 'terminal')); report(v('C'))
+    report(v('A')); report(v('B')); report(v('C'))
     h.nav.go(1, -1)
-    await flush()
-    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', view: 'transcript' })
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', kind: 'replay' })
     acknowledge(v('B'))
 
     h.nav.reveal(1, 'A', 'persistent', 'notification')
@@ -131,27 +127,23 @@ describe('NavigationCoordinator', () => {
     expect(source.revision).toBeGreaterThan(older.targetRevision)
     expect(h.cancels).toEqual([[1, older.requestId]])
     h.nav.complete(1, older.requestId, v('A'))
-    expect(h.nav.state.entries).toEqual([v('A'), v('B', 'terminal'), v('C')])
+    expect(h.nav.state.entries).toEqual([v('A'), v('B'), v('C')])
 
     h.nav.report(2, null, false)
     h.nav.focused(2)
     h.nav.go(2, -1)
-    await flush()
-    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', view: 'transcript' })
+    expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B', kind: 'replay' })
     acknowledge(v('B'))
     h.nav.go(1, 1)
     expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'C', kind: 'replay' })
 
-    // An explicit visit in this window must still record the displayed fallback.
+    // An explicit visit in this window still records.
     source.begin(null)
     expect(source.report(v('B'), hidden)).toBe(true)
   })
 
-  it.each(['handoff', 'retry'])('returns from a new chooser to the last committed stop while a %s is pending', async (phase) => {
-    const transfers: Array<{ current: () => boolean; finish: () => void }> = []
-    const h = harness((_id, _session, current) => new Promise(resolve => {
-      transfers.push({ current, finish: () => resolve(true) })
-    }))
+  it.each(['activation', 'retry'])('returns from a new chooser to the last committed stop while a %s is pending', (phase) => {
+    const h = harness()
     for (const id of ['A', 'B', 'C', 'D']) h.owners.set(id, 1)
     const source = new WindowVisits()
     const hidden = new Set<string>()
@@ -160,11 +152,13 @@ describe('NavigationCoordinator', () => {
       if (record !== undefined) h.nav.report(1, visit, record, source.revision)
     }
     h.nav.focused(1)
-    report(v('A')); report(v('B', 'terminal')); report(v('C')); report(v('D'))
+    report(v('A')); report(v('B')); report(v('C')); report(v('D'))
     h.nav.go(1, -1)
     expect(h.commands.at(-1)?.command.sessionId).toBe('C')
     source.acknowledge(v('C')); h.ack()
-    h.nav.go(1, -1) // C is still displayed while B's terminal is transferring.
+    const committed = h.commands.length
+    h.nav.go(1, -1) // C is still displayed while B's activation awaits acknowledgment.
+    expect(h.commands.at(-1)?.command.sessionId).toBe('B')
 
     if (phase === 'retry') {
       h.nav.go(1, -1) // A receives an activation, but has not committed.
@@ -172,25 +166,22 @@ describe('NavigationCoordinator', () => {
       expect(stale.command.sessionId).toBe('A')
       h.nav.go(1, 1) // Supersede it with another attempt to reach B.
       h.ack(stale)
-      transfers.at(-1)!.finish()
-      await flush()
       const sent = h.commands.at(-1)!
       expect(sent.command.sessionId).toBe('B')
       h.nav.complete(1, sent.command.requestId, null)
-      expect(transfers).toHaveLength(3)
+      expect(h.commands.at(-1)?.command).toMatchObject({ sessionId: 'B' })
+      expect(h.commands.at(-1)!.command.requestId).toBeGreaterThan(sent.command.requestId)
     }
 
-    // The forward stop acquired its durable id during the handoff.
+    // The forward stop acquired its durable id while the activation was pending.
     h.nav.rekey('D', 'real-D')
     source.begin('new-window')
     h.nav.intent(1, source.revision, true)
     report(v('C'))
-    for (const transfer of transfers) {
-      expect(transfer.current()).toBe(false)
-      transfer.finish()
-    }
-    await flush()
-    expect(h.nav.state).toEqual({ entries: [v('A'), v('B', 'terminal'), v('C'), v('real-D')], cursor: 2, away: false })
+    // Late acknowledgments of every superseded request: no focus, no stop.
+    for (const superseded of h.commands.slice(committed)) h.ack(superseded)
+    expect(h.focuses).toEqual([1])
+    expect(h.nav.state).toEqual({ entries: [v('A'), v('B'), v('C'), v('real-D')], cursor: 2, away: false })
     h.nav.report(2, null, false); h.nav.focused(2)
     h.nav.go(2, -1)
     expect(h.commands.at(-1)?.command.sessionId).toBe('C')
@@ -200,26 +191,26 @@ describe('NavigationCoordinator', () => {
   })
 
   it('keeps Welcome off the history stop when a new chooser interrupts its first Back', () => {
-    const h = harness(() => new Promise(() => {}))
+    const h = harness()
     h.nav.focused(1)
-    h.nav.report(1, v('A', 'terminal'), true)
+    h.nav.report(1, v('A'), true)
     h.nav.report(1, null, true)
     h.nav.go(1, -1)
     expect(h.nav.state.away).toBe(false)
     h.nav.intent(1, 1, true)
-    expect(h.nav.state).toEqual({ entries: [v('A', 'terminal')], cursor: 0, away: true })
+    expect(h.nav.state).toEqual({ entries: [v('A')], cursor: 0, away: true })
   })
 
   it('keeps a foreground identity correction when the pending Back target becomes hidden', () => {
-    const h = harness(() => new Promise(() => {}))
+    const h = harness()
     h.nav.focused(1)
-    h.nav.report(1, v('B', 'terminal'), true)
+    h.nav.report(1, v('B'), true)
     h.nav.report(1, v('C'), true)
     h.nav.go(1, -1)
     h.nav.retarget(1, 'C', 'linked-C')
     h.nav.setHiddenSessions(new Set(['B']))
     h.nav.intent(1, 1, true)
-    expect(h.nav.state).toEqual({ entries: [v('B', 'terminal'), v('linked-C')], cursor: 1, away: false })
+    expect(h.nav.state).toEqual({ entries: [v('B'), v('linked-C')], cursor: 1, away: false })
     expect(h.nav.availability.back).toBe(false)
   })
 
@@ -267,7 +258,7 @@ describe('NavigationCoordinator', () => {
     let tabs = group === 'tabs' ? toggleSelected(NO_SELECTION, 0, 'A', 'B') : NO_SELECTION
     const acked: string[] = []
     const commit = (visit: NavigationVisit, cmd = command) => {
-      const read = finishNavigation(cmd, visit, true, () => acked.push(visit.sessionId))
+      const read = finishNavigation(cmd, visit, () => acked.push(visit.sessionId))
       applyNotificationLanding(read, next => { tabs = next }, next => { rail = next }, id => unread.delete(id))
     }
     commit(v('B'))
@@ -284,13 +275,12 @@ describe('NavigationCoordinator', () => {
     expect([...unread]).toEqual(['B'])
   })
 
-  it('dismisses dialogs before notification navigation takes the keyboard and preserves ordinary reveal behavior', () => {
+  it('dismisses dialogs before notification navigation takes the keyboard, and closes Find only for a replay', () => {
     const events: string[] = []
     let modal = true
     const actions = {
       dismissDialogs: () => { modal = false; events.push('dismiss') },
       openTab: (id: string) => events.push('open ' + id),
-      setView: () => events.push('set view'),
       closeFind: () => events.push('close find'),
       focus: (id: string) => events.push((modal ? 'covered ' : 'focus ') + id)
     }
@@ -303,20 +293,26 @@ describe('NavigationCoordinator', () => {
     h.nav.reveal(1, 'B', 'preview')
     activateNavigation(h.commands[1].command, actions)
     expect(events).toEqual(['open B', 'focus B'])
+    events.length = 0
+    h.nav.focused(1); h.nav.focused(2); h.nav.focused(1)
+    h.nav.go(1, -1)
+    const replay = h.commands.at(-1)!.command
+    expect(replay).toMatchObject({ sessionId: 'B', kind: 'replay' })
+    activateNavigation(replay, actions)
+    expect(events).toEqual(['close find', 'open B', 'focus B'])
   })
 
-  it('skips hidden history stops in both directions without erasing the route', async () => {
+  it('skips hidden history stops in both directions without erasing the route', () => {
     const h = harness()
     h.seed()
     for (const window of [1, 2, 3]) h.nav.focused(window)
     h.nav.setHiddenSessions(new Set(['B']))
-    h.nav.go(3, -1); await flush(); h.ack()
+    h.nav.go(3, -1); h.ack()
     expect(h.commands.at(-1)?.command.sessionId).toBe('A')
     expect(h.nav.state.cursor).toBe(0)
-    h.nav.go(1, 1); await flush(); h.ack()
+    h.nav.go(1, 1); h.ack()
     expect(h.commands.at(-1)?.command.sessionId).toBe('C')
     expect(h.nav.state.entries.map((visit) => visit.sessionId)).toEqual(['A', 'B', 'C'])
-    expect(h.restores).toEqual([])
   })
 
   it('keeps the cursor and pending command when a stale hidden reveal or blocked step arrives', () => {
@@ -336,23 +332,17 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state).toBe(before)
   })
 
-  it('cancels a newly hidden terminal replay before its handoff finishes', async () => {
-    let finish = (_result: boolean) => {}
-    let current = () => true
-    const h = harness((_window, _session, isCurrent) => {
-      current = isCurrent
-      return new Promise((resolve) => { finish = resolve })
-    })
+  it('cancels a replay whose target becomes hidden while it awaits acknowledgment', () => {
+    const h = harness()
     h.seed(); h.nav.focused(1); h.nav.focused(2); h.nav.focused(3)
     h.nav.go(3, -1)
-    expect(current()).toBe(true)
+    const sent = h.commands.at(-1)!
+    expect(sent).toMatchObject({ windowId: 2, command: { sessionId: 'B' } })
     h.nav.setHiddenSessions(new Set(['B']))
-    expect(current()).toBe(false)
-    expect(h.cancels).toEqual([[2, 1]])
-    finish(true); await flush()
-    expect(h.commands).toEqual([])
+    expect(h.cancels).toEqual([[2, sent.command.requestId]])
+    h.ack(sent)
     expect(h.focuses).toEqual([])
-    h.nav.go(3, -1); await flush(); h.ack()
+    h.nav.go(3, -1); h.ack()
     expect(h.commands.at(-1)?.command.sessionId).toBe('A')
   })
 
@@ -366,7 +356,7 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.entries.map((visit) => visit.sessionId)).toEqual(['A'])
   })
 
-  it('steps over a retired terminal without erasing the route', async () => {
+  it('steps over a retired terminal without erasing the route', () => {
     // A new agent terminal carries a placeholder id until the OS proves which conversation it holds.
     // Reclaimed before that happens, the id names nothing — so Back must pass over it rather than
     // land on a row backed by no conversation. Asserted separately from the hidden case because the
@@ -375,11 +365,11 @@ describe('NavigationCoordinator', () => {
     h.seed()
     for (const window of [1, 2, 3]) h.nav.focused(window)
     h.nav.retire('B')
-    h.nav.go(3, -1); await flush(); h.ack()
+    h.nav.go(3, -1); h.ack()
     expect(h.commands.at(-1)?.command.sessionId).toBe('A')
     // The stop survives: deleting entries would shift the cursor under the user.
     expect(h.nav.state.entries.map((visit) => visit.sessionId)).toEqual(['A', 'B', 'C'])
-    h.nav.go(1, 1); await flush(); h.ack()
+    h.nav.go(1, 1); h.ack()
     expect(h.commands.at(-1)?.command.sessionId).toBe('C')
   })
 
@@ -397,11 +387,11 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.entries.map((visit) => visit.sessionId)).toEqual(['A', 'B', 'C'])
   })
 
-  it('interrupts a navigation already in flight toward a terminal that gets retired', async () => {
+  it('interrupts a navigation already in flight toward a terminal that gets retired', () => {
     const h = harness()
     h.seed()
     for (const window of [1, 2, 3]) h.nav.focused(window)
-    h.nav.go(3, -1); await flush()
+    h.nav.go(3, -1)
     const inFlight = h.commands.at(-1)!
     expect(inFlight.command.sessionId).toBe('B')
     h.nav.retire('B')
@@ -426,41 +416,68 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.away).toBe(true)
   })
 
-  it('continues complete Back/Forward round trips from any of three windows', async () => {
+  it('continues complete Back/Forward round trips from any of three windows', () => {
     const h = harness()
     h.seed()
     for (const id of [1, 2, 3, 1]) h.nav.focused(id)
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['A', 'B', 'C', 'A'])
     for (const [from, direction] of [[1, -1], [3, -1], [2, -1], [1, 1], [2, 1], [3, 1]] as const) {
-      h.nav.go(from, direction); await flush(); h.ack()
+      h.nav.go(from, direction); h.ack()
     }
     expect(h.focuses).toEqual([3, 2, 1, 2, 3, 1])
-    expect(h.restores).toEqual(['B', 'B'])
     expect(h.nav.state.cursor).toBe(3)
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['A', 'B', 'C', 'A'])
   })
 
-  it('records return to an unchanged local tab after another window was visited', async () => {
+  it('records return to an unchanged local tab after another window was visited', () => {
     const h = harness()
     h.seed(); h.nav.focused(1); h.nav.focused(2); h.nav.focused(1)
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['A', 'B', 'A'])
-    h.nav.go(1, -1); await flush(); h.ack()
+    h.nav.go(1, -1); h.ack()
     h.nav.focused(1)
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['A', 'B', 'A'])
-    h.nav.go(1, -1); await flush()
+    h.nav.go(1, -1)
     expect(h.commands.at(-1)?.windowId).toBe(2)
   })
 
-  it('does not record background reports or automatic mode changes', () => {
+  it('does not record background reports', () => {
     const h = harness()
     h.seed(); h.nav.focused(1)
     h.nav.report(2, v('X'), true)
-    h.nav.report(1, v('A', 'terminal'), false)
-    expect(h.nav.state.entries).toEqual([{ sessionId: 'A', view: 'transcript' }])
-    h.nav.report(1, v('A', 'terminal'), true)
-    expect(h.nav.state.entries).toEqual([
-      { sessionId: 'A', view: 'transcript' }, { sessionId: 'A', view: 'terminal' }
-    ])
+    expect(h.nav.state.entries).toEqual([v('A')])
+  })
+
+  it('a view switch after Back keeps Forward', () => {
+    const h = harness()
+    h.owners.set('B', 1)
+    const source = new WindowVisits()
+    const hidden = new Set<string>()
+    const report = (visit: NavigationVisit) => {
+      const record = source.report(visit, hidden)
+      if (record !== undefined) h.nav.report(1, visit, record, source.revision)
+    }
+    h.nav.focused(1)
+    report(v('A')); report(v('B'))
+    h.nav.go(1, -1)
+    source.acknowledge(v('A')); h.ack()
+    // ⌘J: a local intent that re-reports the conversation already on screen.
+    source.begin(null)
+    report(v('A'))
+    expect(h.nav.state).toEqual({ entries: [v('A'), v('B')], cursor: 0, away: false })
+    expect(h.nav.availability.forward).toBe(true)
+  })
+
+  it('a replay command carries only the conversation and is sent without waiting', () => {
+    const h = harness()
+    h.seed(); h.nav.focused(2); h.nav.focused(1)
+    h.nav.go(1, -1)
+    expect(h.commands.at(-1)?.command).toEqual({
+      requestId: expect.any(Number),
+      targetRevision: expect.any(Number),
+      sessionId: 'B',
+      mode: 'preview',
+      kind: 'replay'
+    })
   })
 
   it('records a remote reveal once after commitment, preserving preview mode', () => {
@@ -468,7 +485,7 @@ describe('NavigationCoordinator', () => {
     h.seed(); h.nav.focused(1)
     h.nav.reveal(1, 'B', 'preview')
     const sent = h.commands.at(-1)!
-    expect(sent.command).toMatchObject({ sessionId: 'B', mode: 'preview', view: null, kind: 'visit' })
+    expect(sent.command).toMatchObject({ sessionId: 'B', mode: 'preview', kind: 'visit' })
     expect(h.focuses).toEqual([])
     h.nav.report(2, v('B'), true)
     h.ack(sent); h.ack(sent)
@@ -482,7 +499,7 @@ describe('NavigationCoordinator', () => {
     h.nav.reveal(2, 'A', 'persistent')
     h.ack()
     expect(h.focuses).toEqual([1])
-    expect(h.nav.state.entries).toEqual([{ sessionId: 'A', view: 'transcript' }])
+    expect(h.nav.state.entries).toEqual([v('A')])
   })
 
   it('reopens a closed tab locally and does not reconstruct its former window', () => {
@@ -495,36 +512,29 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.cursor).toBe(0)
   })
 
-  it('falls back to Formatted while preserving recorded visits and Forward', async () => {
-    const h = harness(async () => false)
+  it('a step goes to the tab\'s owner, lands without a transfer and keeps Forward', () => {
+    const h = harness()
     h.seed(); h.nav.focused(2); h.nav.focused(1)
-    h.nav.go(1, -1); await flush()
-    expect(h.commands.at(-1)?.command.view).toBe('transcript')
+    h.nav.go(1, -1)
+    expect(h.commands.at(-1)).toMatchObject({ windowId: 2, command: { sessionId: 'B' } })
     h.ack()
-    expect(h.nav.state.entries).toEqual([
-      { sessionId: 'B', view: 'terminal' }, { sessionId: 'A', view: 'transcript' }
-    ])
-    h.nav.go(2, 1); h.ack()
+    expect(h.focuses).toEqual([2])
+    expect(h.nav.state.entries).toEqual([v('B'), v('A')])
+    h.nav.go(2, 1)
+    expect(h.commands.at(-1)).toMatchObject({ windowId: 1, command: { sessionId: 'A' } })
+    h.ack()
+    expect(h.focuses).toEqual([2, 1])
     expect(h.nav.state.cursor).toBe(1)
   })
 
-  it('supersedes delayed handoffs and stale acknowledgments during rapid navigation', async () => {
-    const completions: Array<() => void> = []
-    const valid: Array<() => boolean> = []
-    const h = harness((_id, _session, current) => {
-      valid.push(current)
-      return new Promise((resolve) => completions.push(() => resolve(true)))
-    })
+  it('supersedes stale acknowledgments during rapid navigation', () => {
+    const h = harness()
     h.seed(); h.nav.focused(1); h.nav.focused(2); h.nav.focused(3)
-    h.nav.go(3, -1) // B, waiting for handoff
-    h.nav.go(3, -1) // A, ready
-    const stale = h.commands.at(-1)!
-    h.nav.go(3, 1) // B again, a new handoff
-    expect(valid[0]()).toBe(false)
-    expect(valid[1]()).toBe(true)
-    completions[0](); completions[1](); await flush()
-    expect(h.commands.map((c) => c.command.sessionId)).toEqual(['A', 'B'])
-    h.ack(stale)
+    h.nav.go(3, -1) // B, awaiting acknowledgment
+    h.nav.go(3, -1) // A
+    h.nav.go(3, 1) // B again
+    expect(h.commands.map((c) => c.command.sessionId)).toEqual(['B', 'A', 'B'])
+    h.ack(h.commands[0]); h.ack(h.commands[1])
     expect(h.focuses).toEqual([])
     h.ack()
     expect(h.focuses).toEqual([2])
@@ -532,20 +542,15 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['A', 'B', 'C'])
   })
 
-  it('a manual navigation cancels a pending replay and branches from the shared cursor', async () => {
-    let finish = (_value: boolean) => {}
-    let current = () => true
-    const h = harness((_id, _session, guard) => {
-      current = guard
-      return new Promise((resolve) => { finish = resolve })
-    })
+  it('a manual navigation cancels a pending replay and branches from the shared cursor', () => {
+    const h = harness()
     h.seed(); h.nav.focused(2); h.nav.focused(1)
     h.nav.go(1, -1)
+    const sent = h.commands.at(-1)!
     h.nav.intent(1, 1)
     h.nav.report(1, v('D'), true)
-    expect(current()).toBe(false)
-    finish(true); await flush()
-    expect(h.commands).toEqual([])
+    expect(h.cancels).toEqual([[2, sent.command.requestId]])
+    h.ack(sent)
     expect(h.focuses).toEqual([])
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['B', 'D'])
     h.nav.report(1, v('E'), true)
@@ -553,16 +558,15 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.cursor).toBe(2)
   })
 
-  it('ignores a stale foreground snapshot while replay is preparing', async () => {
-    let finish = (_value: boolean) => {}
-    const h = harness(() => new Promise((resolve) => { finish = resolve }))
+  it('ignores a stale foreground snapshot while a replay awaits acknowledgment', () => {
+    const h = harness()
     h.seed(); h.nav.focused(1); h.nav.focused(2); h.nav.focused(3)
     h.nav.go(3, -1)
     const history = h.nav.state
     h.nav.report(3, v('C'), true)
     expect(h.nav.state).toBe(history)
     expect(h.nav.state.cursor).toBe(1)
-    finish(true); await flush(); h.ack()
+    h.ack()
     expect(h.nav.state.entries.map((v) => v.sessionId)).toEqual(['A', 'B', 'C'])
   })
 
@@ -603,7 +607,7 @@ describe('NavigationCoordinator', () => {
   })
 
   it('ignores duplicate and foreign acknowledgments while native focus is still pending', () => {
-    const h = harness(undefined, false)
+    const h = harness(false)
     h.seed(); h.nav.focused(1); h.nav.reveal(1, 'B', 'preview')
     const command = h.commands.at(-1)!.command
     h.nav.complete(3, command.requestId, v('B'))
@@ -627,14 +631,13 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.entries.map((v) => v.sessionId)).toEqual(['A', 'B'])
   })
 
-  it('remembers the committed destination view when that window is revisited', () => {
+  it('remembers the committed destination when that window is revisited', () => {
     const h = harness()
-    h.seed(); h.nav.focused(1); h.nav.reveal(1, 'B', 'preview'); h.ack()
+    // Window 2 owns B but shows X until the reveal, so only the acknowledged visit can name B.
+    h.nav.report(1, v('A'), true); h.nav.report(2, v('X'), true)
+    h.nav.focused(1); h.nav.reveal(1, 'B', 'preview'); h.ack()
     h.nav.focused(1); h.nav.focused(2)
-    expect(h.nav.state.entries).toEqual([
-      { sessionId: 'A', view: 'transcript' }, { sessionId: 'B', view: 'transcript' },
-      { sessionId: 'A', view: 'transcript' }, { sessionId: 'B', view: 'transcript' }
-    ])
+    expect(h.nav.state.entries).toEqual([v('A'), v('B'), v('A'), v('B')])
   })
 
   it('bounds failed activation to one retry', () => {
@@ -647,21 +650,27 @@ describe('NavigationCoordinator', () => {
     expect(h.focuses).toEqual([])
   })
 
-  it('restarts an in-flight placeholder handoff using the proven identity', async () => {
-    const pending: Array<{ id: string; current: () => boolean; finish: () => void }> = []
-    const h = harness((_window, id, current) => new Promise((resolve) => {
-      pending.push({ id, current, finish: () => resolve(true) })
-    }))
+  it('a step passes over a neighboring stop that names the conversation on screen', () => {
+    const h = harness()
+    h.seed(); h.nav.focused(1)
+    h.nav.report(1, v('B'), true); h.nav.report(1, v('PH'), true)
+    h.nav.rekey('PH', 'B')
+    expect(h.nav.state.entries).toEqual([v('A'), v('B'), v('B')])
+    h.nav.go(1, -1)
+    expect(h.commands.at(-1)?.command.sessionId).toBe('A')
+    expect(h.nav.state.cursor).toBe(0)
+  })
+
+  it('a sent replay rekeyed to its proven id commits on acknowledgment under that id', () => {
+    const h = harness()
     h.seed(); h.nav.focused(2); h.nav.focused(1); h.nav.go(1, -1)
+    const sent = h.commands.at(-1)!
+    expect(sent).toMatchObject({ windowId: 2, command: { sessionId: 'B' } })
     h.owners.delete('B'); h.owners.set('REAL', 2)
     h.nav.rekey('B', 'REAL')
-    expect(pending.map((p) => p.id)).toEqual(['B', 'REAL'])
-    expect(pending[0].current()).toBe(false)
-    expect(pending[1].current()).toBe(true)
-    pending[0].finish(); pending[1].finish(); await flush()
+    h.nav.complete(2, sent.command.requestId, v('REAL'))
+    expect(h.focuses).toEqual([2])
     expect(h.commands).toHaveLength(1)
-    expect(h.commands[0].command.sessionId).toBe('REAL')
-    h.ack()
     expect(h.nav.state.entries.map((v) => v.sessionId)).toEqual(['REAL', 'A'])
   })
 
@@ -684,15 +693,14 @@ describe('NavigationCoordinator', () => {
     expect(h.nav.state.entries.map((e) => e.sessionId)).toEqual(['REAL', 'B', 'CORRECTED'])
   })
 
-  it('does not retarget a replay cursor for a correction in the still-background destination', async () => {
-    let finish = (_value: boolean) => {}
-    const h = harness(() => new Promise((resolve) => { finish = resolve }))
+  it('does not retarget a replay cursor for a correction in the still-background destination', () => {
+    const h = harness()
     h.seed(); h.nav.focused(2); h.nav.focused(1)
     h.nav.go(1, -1)
-    // The cursor names B, but focus has not left window 1 while its Terminal handoff waits.
+    // The cursor names B, but focus has not left window 1 while its activation awaits acknowledgment.
     h.nav.retarget(2, 'B', 'OTHER')
     expect(h.nav.state.entries.map((v) => v.sessionId)).toEqual(['B', 'A'])
-    finish(false); await flush(); h.ack()
+    h.ack()
     expect(h.commands.at(-1)?.command.sessionId).toBe('B')
   })
 
@@ -733,11 +741,11 @@ describe('NavigationCoordinator availability', () => {
     expect(h.nav.availability).toEqual({ back: true, forward: false })
   })
 
-  it('announces a step', async () => {
+  it('announces a step', () => {
     const h = twoVisits()
     h.nav.go(1, -1)
     expect(h.changes.at(-1)).toEqual({ back: false, forward: true })
-    await flush(); h.ack()
+    h.ack()
     h.nav.go(1, 1)
     expect(h.changes.at(-1)).toEqual({ back: true, forward: false })
   })

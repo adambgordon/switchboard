@@ -2,9 +2,9 @@ import type { TabOpenMode } from './types'
 
 export type ConversationView = 'transcript' | 'terminal'
 
+/** A history stop is a conversation. Which surface it shows is the destination window's to decide. */
 export interface NavigationVisit {
   sessionId: string
-  view: ConversationView
 }
 
 export interface NavigationCommand {
@@ -13,8 +13,6 @@ export interface NavigationCommand {
   targetRevision: number
   sessionId: string
   mode: TabOpenMode
-  /** null preserves the destination's remembered view on an ordinary remote reveal. */
-  view: ConversationView | null
   kind: 'visit' | 'replay' | 'notification'
 }
 
@@ -25,5 +23,5 @@ export interface NavigationAvailability {
 }
 
 export function sameVisit(a: NavigationVisit | null, b: NavigationVisit | null): boolean {
-  return a === b || (!!a && !!b && a.sessionId === b.sessionId && a.view === b.view)
+  return a === b || (!!a && !!b && a.sessionId === b.sessionId)
 }

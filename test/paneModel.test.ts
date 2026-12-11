@@ -885,13 +885,13 @@ describe('rekey — a placeholder id became real', () => {
     )
     const paneAfter = step(before, { type: 'rekey', from: 'PH', to: 'S1' })
     const navAfter = historyReducer(
-      { entries: [{ sessionId: 'A', view: 'transcript' }, { sessionId: 'PH', view: 'terminal' }], cursor: 1, away: false },
+      { entries: [{ sessionId: 'A' }, { sessionId: 'PH' }], cursor: 1, away: false },
       { type: 'rekey', from: 'PH', to: 'S1' }
     )
     expect(activeTabId(paneAfter)).toBe('S1')
     expect(navAfter.entries[navAfter.cursor].sessionId).toBe('S1')
     expect(historyReducer(navAfter, {
-      type: 'visit', visit: { sessionId: activeTabId(paneAfter)!, view: 'terminal' }
+      type: 'visit', visit: { sessionId: activeTabId(paneAfter)! }
     })).toBe(navAfter)
   })
 

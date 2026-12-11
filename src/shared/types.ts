@@ -608,9 +608,9 @@ export interface WindowInit {
   primary: boolean
   /**
    * Start with the left rail hidden. A detached window is a working surface for one conversation, so
-   * it opens without the browser — ⌘B brings it back. It is a starting state, not a mode: the choice
-   * is deliberately NOT persisted from such a window, because layout lives in localStorage and is
-   * shared by every window of the app.
+   * it opens without the browser — the sidebar button brings it back. It is a starting state, not a
+   * mode: the choice is deliberately NOT persisted from such a window, because layout lives in
+   * localStorage and is shared by every window of the app.
    */
   collapseRail: boolean
   /** Opened for a new conversation: onto the chooser with `preselect` focused, or — with an `agent` —

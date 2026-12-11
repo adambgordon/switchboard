@@ -1,6 +1,6 @@
 import type { TabOpenMode } from '../shared/types'
 import type { NavigationAvailability, NavigationCommand, NavigationVisit } from '../shared/navigation'
-import { EMPTY_HISTORY, historyReducer, stepAvailability, type NavigationHistory } from './navigationHistory'
+import { currentStop, EMPTY_HISTORY, historyReducer, stepAvailability, type NavigationHistory } from './navigationHistory'
 
 export interface NavigationHost {
   ownerOf(sessionId: string): number | undefined
@@ -8,7 +8,6 @@ export interface NavigationHost {
   activate(windowId: number, command: NavigationCommand): void
   cancel(windowId: number, requestId: number): void
   focus(windowId: number): void
-  restoreTerminal(windowId: number, sessionId: string, current: () => boolean): Promise<boolean>
   /** Whether Back / Forward can go anywhere changed. Called only on a change. */
   changed(availability: NavigationAvailability): void
 }
@@ -18,7 +17,6 @@ interface PendingNavigation {
   requester: number
   target: number
   retried: boolean
-  preparing: boolean
   sent: boolean
   focusing: boolean
 }
@@ -110,7 +108,7 @@ export class NavigationCoordinator {
     this.revisions.set(windowId, revision)
     const pending = this.pending
     if (pending) {
-      if (pending.target === windowId && !pending.sent) void this.prepare(pending)
+      if (pending.target === windowId && !pending.sent) this.prepare(pending)
       return
     }
     if (this.activeWindow === windowId && (record || first)) this.record(visit)
@@ -150,14 +148,15 @@ export class NavigationCoordinator {
 
   go(requester: number, direction: -1 | 1): void {
     let state = this.history
+    const current = currentStop(state)
     for (let attempts = 0; attempts <= state.entries.length; attempts += 1) {
       const next = historyReducer(state, { type: 'step', direction })
       if (next === state) return
       const visit = next.entries[next.cursor]
-      if (!this.unreachable(visit.sessionId)) {
+      if (!this.unreachable(visit.sessionId) && visit.sessionId !== current) {
         this.replayOrigin ??= { cursor: this.history.cursor, away: this.history.away }
         this.commit(next)
-        this.start(requester, visit.sessionId, 'preview', visit.view, 'replay')
+        this.start(requester, visit.sessionId, 'preview', 'replay')
         return
       }
       state = next
@@ -165,44 +164,30 @@ export class NavigationCoordinator {
   }
 
   reveal(requester: number, sessionId: string, mode: TabOpenMode, kind: 'visit' | 'notification' = 'visit'): void {
-    this.start(requester, sessionId, mode, null, kind)
+    this.start(requester, sessionId, mode, kind)
   }
 
-  private start(
-    requester: number,
-    sessionId: string,
-    mode: TabOpenMode,
-    view: NavigationVisit['view'] | null,
-    kind: NavigationCommand['kind']
-  ): void {
+  private start(requester: number, sessionId: string, mode: TabOpenMode, kind: NavigationCommand['kind']): void {
     if (this.unreachable(sessionId)) return
     this.interrupt()
     const owner = this.host.ownerOf(sessionId)
     const target = owner != null && this.host.exists(owner) ? owner : requester
     if (!this.host.exists(target)) return
     const pending: PendingNavigation = {
-      command: { requestId: ++this.nextRequest, targetRevision: this.revisions.get(target) ?? 0, sessionId, mode, view, kind },
-      requester, target, retried: false, preparing: false, sent: false, focusing: false
+      command: { requestId: ++this.nextRequest, targetRevision: this.revisions.get(target) ?? 0, sessionId, mode, kind },
+      requester, target, retried: false, sent: false, focusing: false
     }
     this.pending = pending
-    void this.prepare(pending)
+    this.prepare(pending)
   }
 
-  private async prepare(pending: PendingNavigation): Promise<void> {
-    if (this.pending !== pending || pending.preparing || pending.sent || !this.windows.has(pending.target)) return
-    pending.preparing = true
-    const current = (): boolean => this.pending === pending && this.host.exists(pending.target)
-    if (pending.command.view === 'terminal') {
-      let restored = false
-      try {
-        restored = await this.host.restoreTerminal(pending.target, pending.command.sessionId, current)
-      } catch {
-        // History can still reveal the transcript when a terminal is no longer available.
-      }
-      if (!current()) return
-      if (!restored) pending.command = { ...pending.command, view: 'transcript' }
-    }
-    if (!current()) return
+  /**
+   * Send the activation now, or as soon as a booting target first reports. Playback never moves a
+   * terminal: the destination lands on its own remembered surface, exactly as a row click would.
+   */
+  private prepare(pending: PendingNavigation): void {
+    if (this.pending !== pending || pending.sent || !this.windows.has(pending.target) ||
+      !this.host.exists(pending.target)) return
     pending.sent = true
     pending.command = { ...pending.command, targetRevision: this.revisions.get(pending.target) ?? 0 }
     this.host.activate(pending.target, pending.command)
@@ -220,7 +205,6 @@ export class NavigationCoordinator {
     this.windows.set(windowId, visit)
     if (pending.command.kind === 'replay') this.replayOrigin = undefined
     else this.record(visit)
-    // A fallback to Formatted does not rewrite the historical Terminal visit or truncate Forward.
     pending.focusing = true
     if (this.activeWindow === windowId) this.pending = null
     this.host.focus(windowId)
@@ -241,9 +225,9 @@ export class NavigationCoordinator {
     this.pending = {
       ...pending,
       command: { ...pending.command, requestId: ++this.nextRequest },
-      target, retried: true, preparing: false, sent: false, focusing: false
+      target, retried: true, sent: false, focusing: false
     }
-    void this.prepare(this.pending)
+    this.prepare(this.pending)
   }
 
   closed(windowId: number): void {
@@ -258,12 +242,9 @@ export class NavigationCoordinator {
     for (const [windowId, visit] of this.windows) {
       if (visit?.sessionId === from) this.windows.set(windowId, { ...visit, sessionId: to })
     }
+    // A sent command is acknowledged under the new id: the renderer renames its pending command too.
     if (this.pending?.command.sessionId === from) {
       this.pending.command = { ...this.pending.command, sessionId: to }
-      if (this.pending.preparing && !this.pending.sent) {
-        const { requester, command } = this.pending
-        this.start(requester, to, command.mode, command.view, command.kind)
-      }
     }
   }
 

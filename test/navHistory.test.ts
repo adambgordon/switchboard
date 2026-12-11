@@ -2,23 +2,21 @@ import { describe, expect, it } from 'vitest'
 import { EMPTY_HISTORY, historyReducer, stepAvailability, type HistoryAction } from '../src/main/navigationHistory'
 
 const run = (actions: HistoryAction[]) => actions.reduce(historyReducer, EMPTY_HISTORY)
-const visit = (sessionId: string, view: 'transcript' | 'terminal' = 'transcript'): HistoryAction =>
-  ({ type: 'visit', visit: { sessionId, view } })
+const visit = (sessionId: string): HistoryAction => ({ type: 'visit', visit: { sessionId } })
 
 describe('app navigation history', () => {
-  it('records visits and mode changes, collapsing only identical consecutive stops', () => {
-    const state = run([visit('A'), visit('A'), visit('A', 'terminal'), visit('B'), visit('A')])
+  it('collapses consecutive visits to one conversation', () => {
+    // Each action builds a fresh visit object, so only a comparison by conversation id collapses them.
+    const state = run([visit('A'), visit('A'), visit('A'), visit('B'), visit('A')])
     expect(state).toEqual({
-      entries: [
-        { sessionId: 'A', view: 'transcript' }, { sessionId: 'A', view: 'terminal' },
-        { sessionId: 'B', view: 'transcript' }, { sessionId: 'A', view: 'transcript' }
-      ],
-      cursor: 3, away: false
+      entries: [{ sessionId: 'A' }, { sessionId: 'B' }, { sessionId: 'A' }],
+      cursor: 2, away: false
     })
+    expect(historyReducer(state, visit('A'))).toBe(state)
   })
 
   it('walks backward and forward without changing the log', () => {
-    const initial = run([visit('A'), visit('B', 'terminal'), visit('C')])
+    const initial = run([visit('A'), visit('B'), visit('C')])
     const back = historyReducer(initial, { type: 'step', direction: -1 })
     expect(back.cursor).toBe(1)
     expect(back.entries).toBe(initial.entries)
@@ -58,21 +56,15 @@ describe('app navigation history', () => {
     expect(historyReducer(centered, { type: 'step', direction: -1 }).cursor).toBe(0)
   })
 
-  it('rekeys every placeholder visit without losing mode or cursor', () => {
-    const state = run([visit('PH'), visit('B'), visit('PH', 'terminal'), { type: 'rekey', from: 'PH', to: 'S' }])
-    expect(state.entries).toEqual([
-      { sessionId: 'S', view: 'transcript' }, { sessionId: 'B', view: 'transcript' },
-      { sessionId: 'S', view: 'terminal' }
-    ])
+  it('rekeys every placeholder visit without losing the cursor', () => {
+    const state = run([visit('PH'), visit('B'), visit('PH'), { type: 'rekey', from: 'PH', to: 'S' }])
+    expect(state.entries).toEqual([{ sessionId: 'S' }, { sessionId: 'B' }, { sessionId: 'S' }])
     expect(state.cursor).toBe(2)
   })
 
   it('corrections retarget only the current visit, keeping earlier conversation visits', () => {
-    const state = run([visit('A'), visit('B'), visit('A', 'terminal'), { type: 'retarget', from: 'A', to: 'S' }])
-    expect(state.entries).toEqual([
-      { sessionId: 'A', view: 'transcript' }, { sessionId: 'B', view: 'transcript' },
-      { sessionId: 'S', view: 'terminal' }
-    ])
+    const state = run([visit('A'), visit('B'), visit('A'), { type: 'retarget', from: 'A', to: 'S' }])
+    expect(state.entries).toEqual([{ sessionId: 'A' }, { sessionId: 'B' }, { sessionId: 'S' }])
     expect(historyReducer(state, { type: 'retarget', from: 'A', to: 'X' })).toBe(state)
     const away = historyReducer(state, { type: 'home' })
     expect(historyReducer(away, { type: 'retarget', from: 'S', to: 'X' })).toBe(away)
@@ -119,6 +111,17 @@ describe('stepAvailability', () => {
     const first = historyReducer(historyReducer(historyReducer(state, back), back), back)
     expect(stepAvailability(first, among('B')).forward).toBe(true)
     expect(stepAvailability(first, among('B', 'C', 'D')).forward).toBe(false)
+  })
+
+  it('does not count a neighboring stop that names the current conversation', () => {
+    // A placeholder proven to be B leaves two B stops side by side; stepping onto the other shows no change.
+    const state = run([visit('A'), visit('B'), visit('PH'), { type: 'rekey', from: 'PH', to: 'B' }])
+    expect(state.entries.map((v) => v.sessionId)).toEqual(['A', 'B', 'B'])
+    expect(stepAvailability(state, none).back).toBe(true)
+    expect(stepAvailability(state, among('A')).back).toBe(false)
+    expect(stepAvailability(historyReducer(state, back), none).forward).toBe(false)
+    // From Welcome nothing is on screen, so Back can re-center on a B stop.
+    expect(stepAvailability(historyReducer(state, home), among('A')).back).toBe(true)
   })
 
   it('from Welcome, Back can land on the cursor’s own stop and Forward waits', () => {
