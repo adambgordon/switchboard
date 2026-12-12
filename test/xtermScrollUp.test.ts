@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   installScrollbackSafeScrollUp,
   type ScrollUpTerminal
-} from '../src/renderer/lib/xtermScrollUp'
+} from '../src/shared/xtermScrollUp'
 
 // These tests drive a REAL terminal engine rather than a fake, because what is under test is a
 // disagreement between two of xterm's own scroll routines — which a fake would simply restate.
@@ -308,17 +308,14 @@ describe('installScrollbackSafeScrollUp fail-closed guards', () => {
 // telling us nothing.
 describe('xterm version lockstep', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-  type Manifest = {
-    dependencies?: Record<string, string>
-    devDependencies?: Record<string, string>
-  }
+  type Manifest = { dependencies?: Record<string, string> }
   type Lockfile = { packages?: Record<string, { version?: string }> }
 
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Manifest
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as Lockfile
 
   it('declares the same range for @xterm/xterm and @xterm/headless', () => {
-    expect(pkg.devDependencies?.['@xterm/headless']).toBe(pkg.dependencies?.['@xterm/xterm'])
+    expect(pkg.dependencies?.['@xterm/headless']).toBe(pkg.dependencies?.['@xterm/xterm'])
   })
 
   it('resolves both to the same version', () => {

@@ -98,6 +98,17 @@ let mgr: PtyManager | null = null
 let liveTick: ReturnType<typeof setInterval> | null = null
 let tabWorkspace: TabWorkspaceStore | null = null
 
+// The Chat mode preference, as the windows last pushed it (`IPC.chatSetEnabled`).
+let chatEnabled = false
+
+/**
+ * Read at each launch to pick a conversation's launch path, so a flip applies to new launches only
+ * and a running process keeps the path it started with.
+ */
+export function isChatEnabled(): boolean {
+  return chatEnabled
+}
+
 export function initializeTabWorkspace(
   userDataDir: string,
   file?: string
@@ -1191,6 +1202,9 @@ export function registerIpc(): void {
     }
   })
   ipcMain.on(IPC.ptySetMaxLive, (_e, n: number) => mgr!.setMaxLive(n))
+  ipcMain.on(IPC.chatSetEnabled, (_e, v: unknown) => {
+    chatEnabled = v === true
+  })
   ipcMain.handle(IPC.ptyActiveList, (e) => forWindow(mgr!.list(), e.sender.id))
   ipcMain.handle(IPC.agentsAvailable, () => listAgents())
 

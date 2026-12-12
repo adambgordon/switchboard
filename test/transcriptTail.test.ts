@@ -305,6 +305,21 @@ describe('TranscriptTailStore', () => {
       expect(held.transcript!.messages.filter((m) => m.userKind === 'human')).toHaveLength(2)
       expect(store.stats().fullParses).toBe(1)
     })
+
+    it('issues the same ids as a full parse when the file grows across envelope turns, repeats included', async () => {
+      const idItem = (text: string, id: string): object => ({ timestamp: T(1), type: 'event_msg',
+        payload: { type: 'item_completed', item: { type: 'UserMessage', id, content: [{ type: 'text', text }] } } })
+      const file = await freshFile('codex', jsonl([meta, idItem('first', 'u1'), reply('ok')]))
+      const store = new TranscriptTailStore()
+      const held = new Holder()
+      held.apply(await store.read('codex', file, ID, null))
+      // The repeat of `u1` arrives in a later read than the turn that first used it.
+      await appendFile(file, jsonl([idItem('second', 'u2'), reply('again'), idItem('third', 'u1')]))
+      held.apply(await store.read('codex', file, ID, held.have()))
+      expect(held.transcript!.messages.map((m) => m.uuid)).toEqual(['u1', 'c1', 'u2', 'c3', 'c4'])
+      expect(held.transcript).toEqual(await parseCodexTranscript(file))
+      expect(store.stats().fullParses).toBe(1)
+    })
   })
 
   describe('answers what the caller holds', () => {

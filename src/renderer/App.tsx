@@ -70,6 +70,7 @@ import {
 import { useLayout } from './lib/useLayout'
 import { usePaneLayout } from './lib/usePaneLayout'
 import { useTabsEnabled } from './lib/useTabsEnabled'
+import { useChatEnabled } from './lib/useChatEnabled'
 import {
   SPLIT_LIMITS,
   activeTabId,
@@ -278,6 +279,7 @@ export default function App() {
   // strip's presence, the promotion gestures, and the split / window commands; nothing below asks
   // about it. See useTabsEnabled.
   const { enabled: tabsEnabled, setEnabled: setTabsEnabled } = useTabsEnabled()
+  const { enabled: chatEnabled } = useChatEnabled()
   const { tabLayout, setTabLayout } = useTabLayout()
   const panes = usePaneLayout(tabsEnabled ? windowInit.restoredTabs : null, hiddenSessionIds)
   const { layout: paneLayout } = panes
@@ -832,6 +834,12 @@ export default function App() {
   useEffect(() => {
     window.api.setMaxLiveSessions(maxLive)
   }, [maxLive])
+
+  // Main picks launch paths from the Chat mode preference but cannot read renderer localStorage, so
+  // push it on mount and on each change, as with the cap above.
+  useEffect(() => {
+    window.api.setChatEnabled(chatEnabled)
+  }, [chatEnabled])
 
   // Push the dark-dock-icon choice to main on mount + on change (main can't read renderer localStorage,
   // and a packaged dock resets to the bundled icon each launch, so re-pushing on mount restores it).

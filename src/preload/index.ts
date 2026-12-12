@@ -32,6 +32,7 @@ const api: SwitchboardApi = {
   setMaxLiveSessions: (n) => ipcRenderer.send(IPC.ptySetMaxLive, n),
   reportVisiblePtys: (ptyIds) => ipcRenderer.send(IPC.ptyVisible, ptyIds),
   reportTerminalUsed: (ptyId) => ipcRenderer.send(IPC.ptyUsed, ptyId),
+  setChatEnabled: (enabled) => ipcRenderer.send(IPC.chatSetEnabled, enabled),
   listAgents: () => ipcRenderer.invoke(IPC.agentsAvailable),
 
   pickDirectory: () => ipcRenderer.invoke(IPC.dialogPickDirectory),
