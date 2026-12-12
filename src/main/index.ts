@@ -251,15 +251,43 @@ const firstWindowMounted = new Promise<void>((resolve) => (markFirstWindowMounte
 const SMOKE_MOUNT_TIMEOUT_MS = 10_000
 const SMOKE_SETTLE_MS = 1500
 
+const SMOKE_MIRROR_TIMEOUT_MS = 5000
+
+/**
+ * Whether the screen-mirror worker loads and parses: a write, then a read of the lines it drew and
+ * a snapshot. Its bundle is resolved at runtime, like the session worker's. Loaded only here, so a
+ * normal launch never constructs the mirror. The worker is stopped before this resolves, so it
+ * cannot hold the smoke's exit.
+ */
+async function screenMirrorServes(): Promise<boolean> {
+  const [{ ScreenMirror }, { spawnScreenWorker }] = await Promise.all([
+    import('./pty/screenMirror'),
+    import('./pty/screenWorkerHost')
+  ])
+  const mirror = new ScreenMirror(spawnScreenWorker)
+  try {
+    mirror.open('smoke', 40, 6)
+    mirror.write('smoke', '\x1b[31mhello\x1b[0m\r\nworld')
+    // Generous, because the first read also waits for the worker to start.
+    const read = await mirror.read('smoke', { timeoutMs: SMOKE_MIRROR_TIMEOUT_MS })
+    const snapshot = await mirror.snapshot('smoke', { timeoutMs: SMOKE_MIRROR_TIMEOUT_MS })
+    return read.ok && read.lines[0] === 'hello' && read.lines[1] === 'world' && snapshot.ok && snapshot.snapshot.data.length > 0
+  } finally {
+    await mirror.dispose()
+  }
+}
+
 /**
  * Boot self-test (only when SWITCHBOARD_SMOKE=1): confirms node-pty loads and spawns under
  * Electron's ABI, the session-parsing worker loads and answers (its bundle is resolved at runtime,
- * so a packaging mistake shows up only here), and the first window's app mounted and reported it,
- * which is what confirms an updated build healthy. Then exits.
+ * so a packaging mistake shows up only here), the screen-mirror worker loads and reads back what was
+ * written to it, and the first window's app mounted and reported it, which is what confirms an
+ * updated build healthy. Then exits.
  */
 function runSmoke(): void {
   const finish = async (ptyOk: boolean, detail: string): Promise<void> => {
     const worker = await sessionWorkerServes().catch(() => false)
+    const mirror = await screenMirrorServes().catch(() => false)
     let timer: NodeJS.Timeout | undefined
     const mounted = await Promise.race([
       firstWindowMounted.then(() => true),
@@ -268,9 +296,9 @@ function runSmoke(): void {
     clearTimeout(timer)
     // Exiting while the renderer is still starting up can leave the process unable to quit.
     await new Promise((resolve) => setTimeout(resolve, SMOKE_SETTLE_MS))
-    const ok = ptyOk && worker && mounted
+    const ok = ptyOk && worker && mirror && mounted
     console.log(
-      `SMOKE ${ok ? 'PASS' : 'FAIL'} | pty:${ptyOk} | worker:${worker} | window:${mounted ? 'mounted' : 'none'} | ${detail}`
+      `SMOKE ${ok ? 'PASS' : 'FAIL'} | pty:${ptyOk} | worker:${worker} | mirror:${mirror} | window:${mounted ? 'mounted' : 'none'} | ${detail}`
     )
     // app.exit() intentionally skips before-quit, so release IPC-owned watchers explicitly.
     stopNotifications(0)

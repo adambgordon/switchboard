@@ -28,9 +28,11 @@
  * renderer is shared. Should a rollout ever carry BOTH human-turn streams, the per-kind
  * `user_message` wins: reading both would double every prompt.
  *
- * Only INTERACTIVE sessions (`session_meta.originator === 'codex-tui'`) are parsed into metadata;
- * `codex exec` / non-interactive rollouts (originator `codex_exec`) are dropped. The indexer then
- * removes delegated threads using `session_meta` classification and structured source markers.
+ * Only INTERACTIVE sessions (`session_meta.originator` in {@link INTERACTIVE_ORIGINATORS}: the Codex
+ * TUI's `codex-tui`, or `switchboard` for threads Switchboard's own app-server creates) are parsed
+ * into metadata; every other originator (`codex exec`'s `codex_exec`, say) is a one-shot run and is
+ * dropped. The indexer then removes delegated threads using `session_meta` classification and
+ * structured source markers.
  *
  * Pure Node — no Electron, no DOM. Malformed lines are skipped, never thrown. The `*FromText`
  * functions are pure (string in, value out) so they're unit-testable without the filesystem.
@@ -111,6 +113,8 @@ function itemType(payload: Record<string, unknown>): string {
   const item = asRecord(payload.item)
   return item != null && typeof item.type === 'string' ? item.type : ''
 }
+
+const INTERACTIVE_ORIGINATORS: ReadonlySet<string> = new Set(['codex-tui', 'switchboard'])
 
 /** A web search's statuses once it is over, whether it found anything or not. */
 const WEB_SEARCH_ENDED = new Set(['completed', 'failed', 'incomplete'])
@@ -219,6 +223,10 @@ export function createCodexTranscriptFold(sessionId: string, opts: { allowItemSt
   const messages: TranscriptMessage[] = []
   // Synthetic `c<n>` ids count every message added, so an incremental parse numbers them as a full one.
   let seq = 0
+  // The uuid keys rendered rows, so it must be unique within a transcript whatever the rollout
+  // repeats: a preferred id already issued falls back to `c<n>`. The fold is sequential, so an
+  // incremental tail and a full parse issue the same ids.
+  const issued = new Set<string>()
   const add = (
     role: MessageRole,
     blocks: TranscriptBlock[],
@@ -227,8 +235,9 @@ export function createCodexTranscriptFold(sessionId: string, opts: { allowItemSt
     preferredId?: string
   ): void => {
     if (blocks.length === 0) return
-    const uuid = preferredId && preferredId.length > 0 ? preferredId : `c${seq}`
+    const uuid = preferredId && preferredId.length > 0 && !issued.has(preferredId) ? preferredId : `c${seq}`
     seq += 1
+    issued.add(uuid)
     messages.push({ uuid, role, userKind, blocks, timestamp, isSidechain: false })
   }
 
@@ -250,8 +259,14 @@ export function createCodexTranscriptFold(sessionId: string, opts: { allowItemSt
       const msgText = humanTurnText(payload, allowItemStream)
       if (msgText.trim().length > 0) {
         if (firstUser == null) firstUser = msgText
-        if (payload.type === 'item_completed') emittedItemTurn = true
-        add('user', [{ kind: 'text', text: msgText }], ts, 'human')
+        // Only an envelope turn carries an item id, so a per-kind turn stays `c<n>`.
+        let itemId: string | undefined
+        if (payload.type === 'item_completed') {
+          emittedItemTurn = true
+          const id = asRecord(payload.item)?.id
+          if (typeof id === 'string') itemId = id
+        }
+        add('user', [{ kind: 'text', text: msgText }], ts, 'human', itemId)
       }
       // agent_message duplicates the response_item assistant text; every non-UserMessage
       // item_completed likewise mirrors a response_item line; token_count / task_* are not
@@ -337,8 +352,8 @@ function codexTailKind(payload: Record<string, unknown>): TranscriptTailKind {
 }
 
 /**
- * Metadata-only pass for the sidebar. Pure. Returns null for non-interactive rollouts
- * (originator !== 'codex-tui') and for rollouts with no cwd. Tokens come from the LAST
+ * Metadata-only pass for the sidebar. Pure. Returns null for non-interactive rollouts (an
+ * originator outside {@link INTERACTIVE_ORIGINATORS}) and for rollouts with no cwd. Tokens come from the LAST
  * `token_count` event; turn-state from the task lifecycle plus a pending `request_user_input`.
  */
 export function extractCodexMetaFromText(
@@ -536,8 +551,8 @@ export function extractCodexMetaFromText(
     }
   }
 
-  // Drop non-interactive (codex exec) rollouts and ones with no cwd to group on.
-  if (originator != null && originator !== 'codex-tui') return null
+  // Drop non-interactive (one-shot) rollouts and ones with no cwd to group on.
+  if (originator != null && !INTERACTIVE_ORIGINATORS.has(originator)) return null
   if (cwd == null) return null
 
   const title = cleanTitle(firstUser ?? '') || 'Untitled'

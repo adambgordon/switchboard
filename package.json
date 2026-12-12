@@ -1,6 +1,6 @@
 {
   "name": "switchboard",
-  "version": "0.76.0",
+  "version": "0.77.0",
   "description": "A switchboard for your Claude Code and Codex conversations — browse, preview, resume, and start sessions.",
   "main": "./out/main/index.js",
   "author": "Adam Gordon",
@@ -39,6 +39,7 @@
     "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/addon-web-links": "^0.11.0",
     "@xterm/addon-webgl": "^0.18.0",
+    "@xterm/headless": "^5.5.0",
     "@xterm/xterm": "^5.5.0",
     "chokidar": "^3.6.0",
     "fuse.js": "^7.0.0",
@@ -60,7 +61,6 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "@xterm/headless": "^5.5.0",
     "electron": "latest",
     "electron-builder": "^26.18.0",
     "electron-vite": "^3.0.0",

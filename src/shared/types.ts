@@ -415,6 +415,7 @@ export const IPC = {
   ptySetMaxLive: 'pty:setMaxLive', // renderer -> main: update the live-PTY cap
   ptyVisible: 'pty:visible', // renderer -> main: which terminals this window has on screen
   ptyUsed: 'pty:used', // renderer -> main: a person actually typed/pasted into this terminal
+  chatSetEnabled: 'chat:setEnabled', // renderer -> main: the Chat mode preference, which main reads per launch
   ptyData: 'pty:data', // push (ptyId, data)
   ptyExit: 'pty:exit', // push (ptyId, exitCode)
   ptyBound: 'pty:bound', // per-window push (ptyId, oldSessionId, newSessionId, kind, ownedHere, adoptionToken)
@@ -709,6 +710,8 @@ export interface SwitchboardApi {
   reportVisiblePtys(ptyIds: string[]): void
   /** Report that a person typed, pasted or dropped into this terminal (throttled by the caller). */
   reportTerminalUsed(ptyId: string): void
+  /** Push the Chat mode preference to main, which picks launch paths from it. Fire-and-forget. */
+  setChatEnabled(enabled: boolean): void
   /** Which agent CLIs are launchable from the login shell. Probed once in main and cached. */
   listAgents(): Promise<AgentAvailability>
 

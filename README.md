@@ -168,7 +168,7 @@ npm test             # vitest — unit tests (parser, indexer, liveness, theme, 
 npm run test:tabs-ui  # native Electron tab rendering, zoom, drag, overflow, and hairline regression
 npm run test:rail-ui  # native Electron sidebar drags, multi-selection, autoscroll, sticky headers, and folder pencils
 npm run test:copy-ui  # transcript copy events, Markdown fidelity, pointer selection, clipping, and reading position
-SWITCHBOARD_SMOKE=1 node_modules/.bin/electron .   # headless boot check: node-pty spawns + renderer loads
+SWITCHBOARD_SMOKE=1 node_modules/.bin/electron .   # headless boot check: node-pty spawns, both workers answer, renderer loads
 ```
 
 The tab rendering check mounts the real tab component with sample conversations, exercises native zoom commands and hold-and-reverse drags in both themes, and compares horizontal and vertical border coverage. The sidebar check does the same for the real sidebar: row and folder drags, Escape cancel, edge autoscroll, the drag clone against the sticky headers, the folder pencils, picking rows and dragging them as a group, and folders easing open and closed, in both themes and at several zoom levels. Both require a macOS graphical session and leave screenshots and measurements in the printed temporary directory. The copy check uses real copy events and re-renders copied Markdown to verify its text and formatting, without changing the system clipboard.

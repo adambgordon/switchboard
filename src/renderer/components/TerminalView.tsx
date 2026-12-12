@@ -12,7 +12,7 @@ import { HANDOFF_SCROLLBACK_ROWS } from '@shared/terminalHistory'
 import { attachPty, pendingPtySnapshot } from '../lib/ptyStream'
 import type { ResolvedTheme } from '../lib/theme'
 import { terminalTheme } from '../lib/terminalTheme'
-import { installScrollbackSafeScrollUp } from '../lib/xtermScrollUp'
+import { installScrollbackSafeScrollUp } from '@shared/xtermScrollUp'
 
 interface Props {
   /** Pane-owned portal target. Changing it moves the existing xterm DOM without recreating xterm. */

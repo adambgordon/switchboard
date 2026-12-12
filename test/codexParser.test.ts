@@ -314,6 +314,17 @@ describe('extractCodexMetaFromText', () => {
     expect(extractCodexMetaFromText(jsonl(interactiveLines({ originator: 'codex_exec' })), 'abc', 1, 1)).toBeNull()
   })
 
+  it('lists a rollout created by Switchboard as an interactive conversation', () => {
+    const meta = extractCodexMetaFromText(jsonl(interactiveLines({ originator: 'switchboard' })), 'abc', 1, 1)
+    expect(meta).not.toBeNull()
+    expect(meta!.title).toBe('add a dark mode toggle')
+    expect(meta!.codexSubagent).toBe(false)
+  })
+
+  it('drops a rollout from an unrecognized originator', () => {
+    expect(extractCodexMetaFromText(jsonl(interactiveLines({ originator: 'some_other_client' })), 'abc', 1, 1)).toBeNull()
+  })
+
   it('surfaces the subagent thread source for index filtering', () => {
     const meta = extractCodexMetaFromText(
       jsonl(interactiveLines({ threadSource: 'subagent' })),
@@ -582,5 +593,59 @@ describe('item_completed envelope', () => {
     expect(meta.title).toBe('search for that event')
     expect(meta.preview).toBe('search for that event')
     expect(meta.firstActivityAt).toBe(Date.parse(TS))
+  })
+})
+
+describe('message ids', () => {
+  const meta = { timestamp: TS, type: 'session_meta', payload: { cwd: '/w', originator: 'codex-tui' } }
+  const envelopeHuman = (text: string, id?: unknown): object =>
+    itemLine(TS, { type: 'UserMessage', ...(id === undefined ? {} : { id }), content: [{ type: 'text', text }] })
+  const perKindHuman = (text: string): object => ({ timestamp: TS, type: 'event_msg', payload: { type: 'user_message', message: text } })
+  const assistant = (id: string, text: string): object => ({
+    timestamp: TS,
+    type: 'response_item',
+    payload: { type: 'message', role: 'assistant', id, content: [{ type: 'output_text', text }] }
+  })
+  const call = (id: string): object => ({
+    timestamp: TS,
+    type: 'response_item',
+    payload: { type: 'function_call', name: 'exec', call_id: id, arguments: '{}' }
+  })
+  const output = (id: string): object => ({
+    timestamp: TS,
+    type: 'response_item',
+    payload: { type: 'function_call_output', call_id: id, output: 'ok' }
+  })
+  const uuids = (lines: object[]): string[] => parseCodexTranscriptText(jsonl(lines), 'abc').messages.map((m) => m.uuid)
+
+  it('gives an envelope human turn its item id, and a per-kind one a synthetic id', () => {
+    expect(
+      uuids([meta, envelopeHuman('first', 'u1'), assistant('m1', 'reply'), call('call_1'), output('call_1'), envelopeHuman('second', 'u2')])
+    ).toEqual(['u1', 'm1', 'call_1', 'c3', 'u2'])
+    expect(
+      uuids([meta, perKindHuman('first'), assistant('m1', 'reply'), call('call_1'), output('call_1'), perKindHuman('second')])
+    ).toEqual(['c0', 'm1', 'call_1', 'c3', 'c4'])
+  })
+
+  it('falls back to a synthetic id when the envelope item has no usable id', () => {
+    expect(
+      uuids([meta, envelopeHuman('first'), assistant('m1', 'reply'), envelopeHuman('second', ''), envelopeHuman('third', 7)])
+    ).toEqual(['c0', 'm1', 'c2', 'c3'])
+  })
+
+  it('keeps ids unique when the rollout repeats one, however far apart the repeats are', () => {
+    const ids = uuids([
+      meta,
+      envelopeHuman('first', 'u1'),
+      assistant('m1', 'reply'),
+      call('call_1'),
+      output('call_1'),
+      // Reuses the assistant's id, two messages after it.
+      envelopeHuman('second', 'm1'),
+      assistant('m2', 'more'),
+      // Reuses the first human turn's id, five messages after it.
+      envelopeHuman('third', 'u1')
+    ])
+    expect(ids).toEqual(['u1', 'm1', 'call_1', 'c3', 'c4', 'm2', 'c6'])
   })
 })
