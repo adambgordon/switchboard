@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentKind, ConversationMeta } from '../src/shared/types'
 import type { JobPriority } from '../src/main/sessions/jobQueue'
-import { MetaStore } from '../src/main/sessions/metaStore'
+import { MetaStore, type PrioritizedExtract } from '../src/main/sessions/metaStore'
 import { LatestTask } from '../src/main/latestTask'
 import { settleNotificationIndex } from '../src/main/notificationLive'
 
@@ -66,6 +66,24 @@ const settle = () => new Promise((r) => setTimeout(r, 0))
 
 function store(fingerprint: string | null, extract = recordingExtract().extract): MetaStore {
   return new MetaStore({ dir: userData, fingerprint, extract })
+}
+
+/** `x.jsonl` and `x.jsonl.zst` name one file's two forms. */
+const sibling = (_agent: AgentKind, file: string): string | null =>
+  file.endsWith('.zst') ? file.slice(0, -'.zst'.length) : `${file}.zst`
+
+function aliasStore(fingerprint: string, extract: PrioritizedExtract): MetaStore {
+  return new MetaStore({ dir: userData, fingerprint, extract, alias: sibling })
+}
+
+/** Replace `file` with `${file}.zst` holding other bytes, keeping its mtime, as compression does. */
+function compress(file: string): string {
+  const moved = `${file}.zst`
+  const { mtime } = statSync(file)
+  writeFileSync(moved, 'compressed bytes of another size')
+  utimesSync(moved, mtime, mtime)
+  rmSync(file)
+  return moved
 }
 
 describe('MetaStore — first ever launch', () => {
@@ -443,5 +461,100 @@ describe('MetaStore — persistence', () => {
       /* never created */
     }
     expect(names).toEqual([])
+  })
+})
+
+describe('MetaStore — a file moved to its alias path', () => {
+  it('serves the entry of the path it moved from when the mtime matches, with its new size', async () => {
+    const a = writeSession('a.jsonl', 'A')
+    const rec = recordingExtract()
+    const withBirth = async (agent: AgentKind, file: string, priority: JobPriority) => {
+      const meta = await rec.extract(agent, file, priority)
+      return meta && { ...meta, birthtimeMs: 42 }
+    }
+    const s = aliasStore('fp1', withBirth)
+    await pass(s, [a])
+    const z = compress(a)
+    s.beginPass()
+    const meta = await s.resolve('claude', z)
+    s.endPass()
+    expect(rec.calls.map((c) => c.file)).toEqual(['a.jsonl'])
+    expect(meta?.title).toBe('A')
+    expect(meta?.sizeBytes).toBe(statSync(z).size)
+    expect(meta?.birthtimeMs).toBeUndefined()
+    // Adopted as fresh: the next pass answers it without a parse too.
+    expect(await pass(s, [z])).toEqual(['A'])
+    expect(rec.calls).toHaveLength(1)
+  })
+
+  it('parses a moved file whose mtime differs from the entry it would take over', async () => {
+    const a = writeSession('a.jsonl', 'A')
+    const rec = recordingExtract()
+    const s = aliasStore('fp1', rec.extract)
+    await pass(s, [a])
+    const z = compress(a)
+    utimesSync(z, clock + 5, clock + 5)
+    expect(await pass(s, [z])).toEqual(['compressed bytes of another size'])
+    expect(rec.calls).toEqual([
+      { file: 'a.jsonl', priority: 'foreground' },
+      { file: 'a.jsonl.zst', priority: 'foreground' }
+    ])
+  })
+
+  it('serves a stale entry for a moved file during the launch pass, and queues it', async () => {
+    const a = writeSession('a.jsonl', 'A')
+    const old = store('fp-old')
+    await pass(old, [a])
+    old.flush()
+    const z = compress(a)
+    const rec = recordingExtract({ titlePrefix: 'new:' })
+    const s = aliasStore('fp-new', rec.extract)
+    expect(await pass(s, [z])).toEqual(['A'])
+    expect(rec.calls).toEqual([])
+    expect(s.pendingCount()).toBe(1)
+  })
+
+  it('parses a moved file after the launch pass rather than take over a stale entry', async () => {
+    const a = writeSession('a.jsonl', 'A')
+    const old = store('fp-old')
+    await pass(old, [a])
+    old.flush()
+    const rec = recordingExtract({ titlePrefix: 'new:' })
+    const s = aliasStore('fp-new', rec.extract)
+    expect(await pass(s, [a])).toEqual(['A'])
+    const z = compress(a)
+    expect(await pass(s, [z])).toEqual(['new:compressed bytes of another size'])
+    expect(rec.calls).toEqual([{ file: 'a.jsonl.zst', priority: 'foreground' }])
+  })
+})
+
+describe('MetaStore — remembered classifications', () => {
+  it('parses a file classified headless once across passes, and retries one that gave no answer', async () => {
+    const headless = writeSession('h.jsonl', 'H')
+    const failed = writeSession('n.jsonl', 'none')
+    const rec = recordingExtract()
+    const classify = async (agent: AgentKind, file: string, priority: JobPriority) => {
+      const meta = await rec.extract(agent, file, priority)
+      return meta && { ...meta, headless: true }
+    }
+    const s = store('fp1', classify)
+    await pass(s, [headless, failed])
+    await pass(s, [headless, failed])
+    expect(rec.calls.map((c) => c.file)).toEqual(['h.jsonl', 'n.jsonl', 'n.jsonl'])
+  })
+})
+
+describe('MetaStore — background order', () => {
+  it('re-parses files with no answer first, then the rest, newest first within each', async () => {
+    const [a, b, c, d, e] = ['a', 'b', 'c', 'd', 'e'].map((n) => writeSession(`${n}.jsonl`, n.toUpperCase()))
+    const old = store('fp-old')
+    await pass(old, [b, d])
+    old.flush()
+    const rec = recordingExtract()
+    const s = store('fp-new', rec.extract)
+    expect(await pass(s, [a, b, c, d, e])).toEqual([null, 'B', null, 'D', null])
+    s.revalidate(() => {})
+    await settle()
+    expect(rec.calls.map((call) => call.file)).toEqual(['e.jsonl', 'c.jsonl', 'a.jsonl', 'd.jsonl', 'b.jsonl'])
   })
 })

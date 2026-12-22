@@ -55,7 +55,7 @@ import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
 import { extractMeta, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
 import { extractCodexMeta } from './sessions/codexParser'
-import { resolveCodexFile } from './sessions/codexRollout'
+import { resolveCodexFile, rolloutSiblingPath } from './sessions/codexRollout'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
 import { TranscriptTailStore } from './sessions/transcriptTail'
@@ -615,7 +615,8 @@ function getMetaStore(): MetaStore {
   metaStore ??= new MetaStore({
     dir: app.getPath('userData'),
     fingerprint: readParserFingerprint(),
-    extract: (agent, file, priority) => getSessionWorker().meta(agent, file, priority)
+    extract: (agent, file, priority) => getSessionWorker().meta(agent, file, priority),
+    alias: (agent, file) => (agent === 'codex' ? rolloutSiblingPath(file) : null)
   })
   return metaStore
 }
