@@ -514,7 +514,20 @@ describe('MetaStore — a file moved to its alias path', () => {
     expect(s.pendingCount()).toBe(1)
   })
 
-  it('parses a moved file after the launch pass rather than take over a stale entry', async () => {
+  it('does not answer a moved file at launch from a stale entry with another mtime', async () => {
+    const a = writeSession('a.jsonl', 'A')
+    const old = store('fp-old')
+    await pass(old, [a])
+    old.flush()
+    const z = compress(a)
+    utimesSync(z, clock + 5, clock + 5)
+    const rec = recordingExtract({ titlePrefix: 'new:' })
+    const s = aliasStore('fp-new', rec.extract)
+    expect(await pass(s, [z])).toEqual([null])
+    expect(s.pendingCount()).toBe(1)
+  })
+
+  it('parses a moved file after the launch pass rather than answer from a stale entry', async () => {
     const a = writeSession('a.jsonl', 'A')
     const old = store('fp-old')
     await pass(old, [a])

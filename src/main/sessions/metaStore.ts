@@ -25,8 +25,8 @@
  *
  * A file can also move to a new path with its content unchanged, as when an agent compresses it. The
  * `alias` option names the path such a file had before, and an entry for that path with the same mtime
- * answers for the new one: a fresh entry is served as fresh, and a stale one only during the launch
- * pass, still queued for its re-parse. Without that, a move would look like a new file.
+ * becomes the new path's entry, fresh or stale as it was, and answers by the rules above. Without
+ * that, a move would look like a new file.
  *
  * Pure Node — no Electron. Persistence is best-effort: a lost or corrupt file only costs a slow
  * launch, never a wrong answer.
@@ -198,9 +198,8 @@ export class MetaStore {
 
   /**
    * On a miss, take over the entry of the file's alias when that entry has the file's mtime, with the
-   * size this file has on disk. Returns the entry when it is fresh. A stale entry is taken only while
-   * launching, where stale answers are allowed. The creation time is dropped because the moved file is
-   * a new file.
+   * size this file has on disk. Returns the entry when it is fresh. The creation time is dropped
+   * because the moved file is a new file.
    */
   private adopt(
     agent: AgentKind,
@@ -222,7 +221,7 @@ export class MetaStore {
       this.schedule()
       return fresh
     }
-    const stale = this.launching && this.warm ? moved(this.stale.get(other)) : null
+    const stale = moved(this.stale.get(other))
     if (stale) this.stale.set(filePath, stale)
     return undefined
   }
