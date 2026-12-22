@@ -187,7 +187,7 @@ async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<Co
  * a new thread in its database before it creates the rollout, which waits until the thread's first
  * input is saved, so a younger gap can be a conversation still starting.
  */
-export const CODEX_COVERAGE_GRACE_MS = 5 * 60_000
+const CODEX_COVERAGE_GRACE_MS = 5 * 60_000
 
 /**
  * How many Codex conversations Switchboard cannot read in full: threads Codex lists as conversations

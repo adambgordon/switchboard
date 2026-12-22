@@ -1,6 +1,7 @@
 /**
  * Read-only parsing of Codex session rollouts
- * (`~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl`, or its compressed form — see codexRollout.ts).
+ * (`~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl`, or the compressed form codexRollout.ts
+ * reads).
  *
  * Each line is `{ timestamp, type, payload }`. Three shapes matter:
  *   - `response_item` — the canonical model thread (OpenAI Responses API items): assistant/user

@@ -206,7 +206,6 @@ export class MetaStore {
     filePath: string,
     st: { mtimeMs: number; size: number }
   ): ConversationMeta | undefined {
-    if (this.stale.has(filePath)) return undefined
     const other = this.alias?.(agent, filePath)
     if (!other) return undefined
     const moved = (meta: ConversationMeta | undefined): ConversationMeta | null => {
