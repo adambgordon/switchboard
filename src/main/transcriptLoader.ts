@@ -32,9 +32,9 @@ export class TranscriptLoader {
     if (found) return found
     const current = (async () => {
       let source = this.sources.get(sessionId)
-      // Retry only a cached path: a fresh resolution already searched the current filesystem.
-      const attempts = source ? 2 : 1
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
+      // A failed read resolves the path once more, whether it was cached or just resolved: an agent can
+      // move a session file (Codex compresses and decompresses rollouts) between a resolve and a read.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         if (!source) {
           source = await this.resolveSource(sessionId) ?? undefined
           if (!source) return null

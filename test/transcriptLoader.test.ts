@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { describe, expect, it, vi } from 'vitest'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
+import { zstdCompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Transcript, TranscriptReply } from '../src/shared/types'
@@ -142,11 +143,14 @@ describe('TranscriptLoader', () => {
 
   it('does not evict a newer resolved path when an older cold parse fails late', async () => {
     let rejectOld: (error: Error) => void = () => {}
+    let releaseRetry: () => void = () => {}
     let resolves = 0
     let parses = 0
-    const loader = new TranscriptLoader(async () => ({
-      agent: 'claude', path: ++resolves === 1 ? '/old.jsonl' : '/new.jsonl'
-    }), async (source) => {
+    const loader = new TranscriptLoader(async () => {
+      resolves += 1
+      if (resolves === 3) await new Promise<void>((resolve) => { releaseRetry = resolve })
+      return { agent: 'claude', path: resolves === 1 ? '/old.jsonl' : '/new.jsonl' }
+    }, async (source) => {
       parses += 1
       if (parses === 1) return new Promise((_resolve, reject) => { rejectOld = reject })
       if (source.path === '/old.jsonl') throw new Error('moved')
@@ -156,9 +160,41 @@ describe('TranscriptLoader', () => {
     await Promise.resolve()
     await expect(loader.load('session', '2')).resolves.toEqual(reply('new'))
     rejectOld(new Error('moved'))
-    await expect(older).resolves.toBeNull()
+    // The older load resolves again; until that lands, the newer path stays cached.
+    await vi.waitFor(() => expect(resolves).toBe(3))
+    expect(loader.knownSource('session')?.path).toBe('/new.jsonl')
+    releaseRetry()
+    await expect(older).resolves.toEqual(reply('new'))
     await expect(loader.load('session', '3')).resolves.toEqual(reply('new'))
-    expect(resolves).toBe(2)
+    expect(resolves).toBe(3)
+  })
+
+  it('recovers a freshly resolved Codex rollout that is compressed before it is read', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'transcript-loader-'))
+    try {
+      const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+      const plain = join(dir, `rollout-2026-09-09T00-00-00-${id}.jsonl`)
+      const compressed = `${plain}.zst`
+      const record = { type: 'event_msg', payload: { type: 'user_message', message: 'Hello' } }
+      await writeFile(plain, JSON.stringify(record) + '\n')
+      const store = new TranscriptTailStore()
+      let resolves = 0
+      const loader = new TranscriptLoader(async () => {
+        resolves += 1
+        if (resolves > 1) return { agent: 'codex', path: compressed }
+        // The listing found the plain file, which is compressed before the read opens it.
+        const { mtime } = await stat(plain)
+        await writeFile(compressed, zstdCompressSync(await readFile(plain)))
+        await utimes(compressed, mtime, mtime)
+        await unlink(plain)
+        return { agent: 'codex', path: plain }
+      }, (source, sessionId, have) => store.read(source.agent, source.path, sessionId, have))
+      const recovered = await loader.load(id, '1')
+      expect(recovered?.transcript.messages[0]?.blocks).toEqual([{ kind: 'text', text: 'Hello' }])
+      expect(resolves).toBe(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   // Sequential loads at different revisions cannot catch a key that ignores the revision, because

@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs'
-import { appendFile, mkdir, mkdtemp, open, rename, rm, stat, truncate, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, open, rename, rm, stat, truncate, utimes, writeFile } from 'node:fs/promises'
+import { zstdCompressSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -304,6 +305,68 @@ describe('TranscriptTailStore', () => {
       expect(held.transcript).toEqual(await parseCodexTranscript(file))
       expect(held.transcript!.messages.filter((m) => m.userKind === 'human')).toHaveLength(2)
       expect(store.stats().fullParses).toBe(1)
+    })
+  })
+
+  describe('compressed Codex rollouts', () => {
+    const lines = (...texts: string[]): string =>
+      [{ timestamp: T(0), type: 'session_meta', payload: { cwd: '/work', originator: 'codex-tui' } },
+        ...texts.flatMap((text, i) => [
+          { timestamp: T(i + 1), type: 'event_msg', payload: { type: 'user_message', message: `ask ${text}` } },
+          { timestamp: T(i + 1), type: 'response_item',
+            payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } }
+        ])].map((l) => JSON.stringify(l) + '\n').join('')
+
+    /** A compressed rollout holding `text`, with a fixed mtime. */
+    async function compressed(text: string, file?: string): Promise<string> {
+      const target = file ?? fileFor('codex') + '.zst'
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, zstdCompressSync(Buffer.from(text)))
+      await utimes(target, 1_800_000_000, 1_800_000_000)
+      return target
+    }
+
+    it('reads the same transcript as the plain form', async () => {
+      const text = lines('one', 'two')
+      const file = await compressed(text)
+      const reply = await new TranscriptTailStore().read('codex', file, ID, null)
+      expect(reply.transcript).toEqual(await parseCodexTranscript(await freshFile('codex', text)))
+    })
+
+    it('answers an unchanged file from its parse without reading or decoding it again', async () => {
+      const file = await compressed(lines('one', 'two'))
+      const store = new TranscriptTailStore()
+      const held = new Holder()
+      held.apply(await store.read('codex', file, ID, null))
+      const before = store.stats()
+      const again = await store.read('codex', file, ID, held.have())
+      expect(again).toMatchObject({ epoch: held.epoch, base: 4 })
+      expect(again.transcript.messages).toEqual([])
+      expect(store.stats()).toMatchObject({ fullParses: before.fullParses, bytesRead: before.bytesRead, tailReads: 0 })
+    })
+
+    it.each([
+      ['replaced by an identical file', async (file: string) => {
+        await compressed(lines('one', 'two'), file + '.next')
+        await rename(file + '.next', file)
+      }],
+      ['rewritten in place with the same mtime', async (file: string) => {
+        await compressed(lines('one', 'two', 'three'), file)
+      }],
+      ['touched', async (file: string) => {
+        await utimes(file, 1_800_000_100, 1_800_000_100)
+      }]
+    ])('starts a new epoch when the file is %s', async (_how, change) => {
+      const file = await compressed(lines('one', 'two'))
+      const store = new TranscriptTailStore()
+      const held = new Holder()
+      held.apply(await store.read('codex', file, ID, null))
+      const first = held.epoch
+      await change(file)
+      const next = await store.read('codex', file, ID, held.have())
+      expect(next.epoch).not.toBe(first)
+      expect(next.base).toBe(0)
+      expect(store.stats().fullParses).toBe(2)
     })
   })
 

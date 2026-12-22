@@ -1,15 +1,20 @@
 import { open } from 'node:fs/promises'
 import type { AgentKind, ConversationNotificationEvent } from '../../shared/types'
 import { notificationPreview } from './notificationEvent'
+import { isCompressedRollout } from './codexRollout'
 
 const TAIL_BYTES = 64 * 1024
 
-/** Only the preview setting needs this read. A missing or oversized record uses the title instead. */
+/**
+ * Only the preview setting needs this read. A missing or oversized record uses the title instead, and
+ * so does a compressed rollout, whose bytes cannot be read from the end.
+ */
 export async function readNotificationPreview(
   file: string,
   agent: AgentKind,
   event: ConversationNotificationEvent
 ): Promise<string | null> {
+  if (isCompressedRollout(file)) return null
   const handle = await open(file, 'r').catch(() => null)
   if (!handle) return null
   try {
