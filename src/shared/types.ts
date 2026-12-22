@@ -174,9 +174,10 @@ export interface ConversationMeta {
    */
   sessionKind?: string
   /**
-   * Claude Code only: true when every line carrying an `entrypoint` was written by a programmatic
-   * launch (`claude -p` / the Agent SDK). The indexer omits these, as it omits `codex exec` rollouts;
-   * one line from an interactive resume clears it. Undefined for Codex.
+   * True for a one-shot run, which the indexer omits from the lists without hiding it. Claude Code:
+   * every line carrying an `entrypoint` was written by a programmatic launch (`claude -p` / the Agent
+   * SDK), and one line from an interactive resume clears it. Codex: the rollout's originator is not an
+   * interactive one (`codex exec`, say). Undefined otherwise for Codex.
    */
   headless?: boolean
   /**

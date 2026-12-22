@@ -348,6 +348,24 @@ describe('indexConversations Codex subagent filtering', () => {
     }
   })
 
+  it('leaves a one-shot rollout out of the list without hiding it, even a delegated one', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-headless-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const parent = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await writeCodexRollout(codexRoot, CWD_A, 'user', 2_000_000_000_000, { originator: 'codex_exec' })
+      await writeCodexRollout(codexRoot, CWD_B, 'subagent', 3_000_000_000_000, { originator: 'codex_exec' })
+      const cache = new Map()
+      const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot, cache)
+      expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([parent])
+      expect(snapshot.hiddenSessionIds).toEqual([])
+      // Classified once: the cache holds an answer for every rollout, so none is parsed again.
+      expect(cache.size).toBe(3)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps the parent conversation and drops its subagent thread', async () => {
     const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-subagent-test-'))
     const codexRoot = path.join(root, 'sessions')

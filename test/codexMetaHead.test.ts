@@ -110,11 +110,11 @@ describe('extractCodexMeta — subagent answered from the session_meta head', ()
     expect(meta).toMatchObject({ codexSubagent: true, messageCount: 1 })
   })
 
-  it('still drops a non-interactive subagent rollout, like the full read', async () => {
+  it('marks a non-interactive subagent rollout headless, like the full read', async () => {
     const meta = await extractCodexMeta(
       await rollout(jsonl([sessionMeta({ thread_source: 'subagent', originator: 'codex_exec' }), ...TAIL]))
     )
-    expect(meta).toBeNull()
+    expect(meta).toMatchObject({ headless: true, codexSubagent: true })
   })
 })
 

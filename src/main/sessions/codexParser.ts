@@ -28,9 +28,10 @@
  * renderer is shared. Should a rollout ever carry BOTH human-turn streams, the per-kind
  * `user_message` wins: reading both would double every prompt.
  *
- * Only INTERACTIVE sessions (`session_meta.originator === 'codex-tui'`) are parsed into metadata;
- * `codex exec` / non-interactive rollouts (originator `codex_exec`) are dropped. The indexer then
- * removes delegated threads using `session_meta` classification and structured source markers.
+ * Only INTERACTIVE sessions (`session_meta.originator` in {@link INTERACTIVE_ORIGINATORS}) are
+ * conversations. Every other originator (`codex exec`'s `codex_exec`, say) is a one-shot run, and its
+ * metadata is marked `headless` so the indexer leaves it out. The indexer also removes delegated
+ * threads using `session_meta` classification and structured source markers.
  *
  * Pure Node — no Electron, no DOM. Malformed lines are skipped, never thrown. The `*FromText`
  * functions are pure (string in, value out) so they're unit-testable without the filesystem.
@@ -105,6 +106,8 @@ function itemType(payload: Record<string, unknown>): string {
   const item = asRecord(payload.item)
   return item != null && typeof item.type === 'string' ? item.type : ''
 }
+
+const INTERACTIVE_ORIGINATORS: ReadonlySet<string> = new Set(['codex-tui'])
 
 /** A web search's statuses once it is over, whether it found anything or not. */
 const WEB_SEARCH_ENDED = new Set(['completed', 'failed', 'incomplete'])
@@ -324,9 +327,9 @@ function codexTailKind(payload: Record<string, unknown>): TranscriptTailKind {
 }
 
 /**
- * Metadata-only pass for the sidebar. Pure. Returns null for non-interactive rollouts
- * (originator !== 'codex-tui') and for rollouts with no cwd. Tokens come from the LAST
- * `token_count` event; turn-state from the task lifecycle plus a pending `request_user_input`.
+ * Metadata-only pass for the sidebar. Pure. Marks a rollout whose originator is outside
+ * {@link INTERACTIVE_ORIGINATORS} `headless`, and returns null for one with no cwd. Tokens come from
+ * the LAST `token_count` event; turn-state from the task lifecycle plus a pending `request_user_input`.
  */
 export function extractCodexMetaFromText(
   text: string,
@@ -523,9 +526,10 @@ export function extractCodexMetaFromText(
     }
   }
 
-  // Drop non-interactive (codex exec) rollouts and ones with no cwd to group on.
-  if (originator != null && originator !== 'codex-tui') return null
+  // No cwd means nothing to group on. A one-shot run still gets a positive answer, so a metadata
+  // cache can remember it was classified instead of parsing it again on every pass.
   if (cwd == null) return null
+  const headless = originator != null && !INTERACTIVE_ORIGINATORS.has(originator)
 
   const title = cleanTitle(firstUser ?? '') || 'Untitled'
   const preview = toPreview(lastUser ?? firstUser ?? '')
@@ -573,6 +577,7 @@ export function extractCodexMetaFromText(
     lastActivityAt,
     threadSource: threadSource ?? undefined,
     codexSubagent,
+    ...(headless ? { headless } : {}),
     provisional: false
   }
 }
@@ -629,7 +634,7 @@ function withBirthtime(meta: ConversationMeta, filePath: string, birthtimeMs: nu
 
 /**
  * Metadata-only pass for one rollout file, in either form. Null on read or decode failure and when
- * the rollout has no cwd.
+ * the rollout has no cwd; a one-shot run is marked `headless`.
  *
  * A delegated (subagent) rollout is answered from its `session_meta` head alone, without reading
  * the rest of the file: it is hidden, so nothing past its identity is ever used, and these files

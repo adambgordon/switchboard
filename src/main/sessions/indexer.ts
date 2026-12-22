@@ -183,9 +183,10 @@ async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<Co
 }
 
 /**
- * Gather Codex conversation metadata from the sessions root. `extractCodexMeta` already returns null
- * for non-interactive (`codex exec`) rollouts; here we additionally drop zero-message and subagent
- * threads and report their ids separately. Empty results if the root is missing.
+ * Gather Codex conversation metadata from the sessions root. Drops one-shot (`headless`, e.g.
+ * `codex exec`) and zero-message rollouts, and drops subagent threads while reporting their ids
+ * separately. A headless rollout is left out without being hidden, like a headless Claude transcript.
+ * Empty results if the root is missing.
  */
 async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
   metas: ConversationMeta[]
@@ -207,7 +208,7 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
   const out: ConversationMeta[] = []
   const hiddenSessionIds: string[] = []
   for (const meta of metas) {
-    if (!meta) continue
+    if (!meta || meta.headless) continue
     if (meta.codexSubagent) {
       hiddenSessionIds.push(meta.sessionId)
       continue

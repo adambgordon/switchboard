@@ -308,10 +308,12 @@ describe('extractCodexMetaFromText', () => {
     expect(meta!.mtime).toBe(123)
     expect(meta!.sizeBytes).toBe(456)
     expect(meta!.threadSource).toBeUndefined()
+    expect(meta!.headless).toBeUndefined()
   })
 
-  it('drops non-interactive (codex exec) rollouts', () => {
-    expect(extractCodexMetaFromText(jsonl(interactiveLines({ originator: 'codex_exec' })), 'abc', 1, 1)).toBeNull()
+  it('marks a non-interactive (codex exec) rollout headless rather than dropping it', () => {
+    const meta = extractCodexMetaFromText(jsonl(interactiveLines({ originator: 'codex_exec' })), 'abc', 1, 1)
+    expect(meta).toMatchObject({ headless: true, cwd: '/Users/dev/foo', messageCount: 3 })
   })
 
   it('surfaces the subagent thread source for index filtering', () => {
