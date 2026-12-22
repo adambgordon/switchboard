@@ -64,7 +64,7 @@ export interface CodexThreadRow {
 
 /**
  * The threads Codex itself lists as conversations, matching the core of its own interactive-thread
- * index. Separate from the title read, so a database without these columns still yields titles.
+ * index. Run after the title read, so a database without these columns still yields the titles.
  */
 const CONVERSATIONS_SQL = `SELECT id, COALESCE(updated_at_ms, updated_at * 1000) AS updated FROM threads
   WHERE archived = 0 AND preview <> '' AND attached_thread_parent_id IS NULL AND source IN ('cli', 'vscode')`
@@ -96,13 +96,9 @@ export function readCodexThreads(home: string = defaultCodexHome()): Map<string,
         archived: !!row.archived
       })
     }
-    try {
-      for (const row of db.prepare(CONVERSATIONS_SQL).all() as Array<Record<string, unknown>>) {
-        const thread = typeof row.id === 'string' ? threads.get(row.id) : undefined
-        if (thread && typeof row.updated === 'number') thread.conversationUpdatedAt = row.updated
-      }
-    } catch {
-      /* an older schema: titles only */
+    for (const row of db.prepare(CONVERSATIONS_SQL).all() as Array<Record<string, unknown>>) {
+      const thread = typeof row.id === 'string' ? threads.get(row.id) : undefined
+      if (thread && typeof row.updated === 'number') thread.conversationUpdatedAt = row.updated
     }
   } catch {
     return threads
