@@ -17,8 +17,8 @@ import path from 'node:path'
 import type { AgentKind, ConversationGroup, ConversationIndexSnapshot, ConversationMeta } from '../../shared/types'
 import { extractMeta } from './parser'
 import { extractCodexMeta } from './codexParser'
-import { defaultCodexRoot, listCodexRollouts } from './codexRollout'
-import { readCodexThreads } from './codexThreadsDb'
+import { defaultCodexRoot, listCodexRollouts, sessionIdFromPath } from './codexRollout'
+import { readCodexThreads, type CodexThreadRow } from './codexThreadsDb'
 import { readCodexSessionNames, resolveCodexTitle } from './codexSessionIndex'
 import { ProjectRoots, type ProjectRoot } from './projectRoot'
 
@@ -183,6 +183,33 @@ async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<Co
 }
 
 /**
+ * How long a thread Codex lists may go without a rollout before it counts as unreadable. Codex records
+ * a new thread in its database before it creates the rollout, which waits until the thread's first
+ * input is saved, so a younger gap can be a conversation still starting.
+ */
+export const CODEX_COVERAGE_GRACE_MS = 5 * 60_000
+
+/**
+ * How many Codex conversations Switchboard cannot read in full: threads Codex lists as conversations
+ * that have no rollout among `listed` (past the grace period), plus shown conversations whose history
+ * starts in another rollout. A count above zero means Codex stores conversations in a way this reader
+ * does not follow.
+ */
+export function codexCoverageGap(
+  threads: ReadonlyMap<string, CodexThreadRow>,
+  listed: ReadonlySet<string>,
+  shown: readonly ConversationMeta[],
+  now: number
+): number {
+  let gap = shown.filter((meta) => meta.codexHistoryBase).length
+  for (const [id, row] of threads) {
+    const updatedAt = row.conversationUpdatedAt
+    if (updatedAt !== undefined && !listed.has(id) && now - updatedAt >= CODEX_COVERAGE_GRACE_MS) gap += 1
+  }
+  return gap
+}
+
+/**
  * Gather Codex conversation metadata from the sessions root. Drops one-shot (`headless`, e.g.
  * `codex exec`) and zero-message rollouts, and drops subagent threads while reporting their ids
  * separately. A headless rollout is left out without being hidden, like a headless Claude transcript.
@@ -191,6 +218,7 @@ async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<Co
 async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
   metas: ConversationMeta[]
   hiddenSessionIds: string[]
+  unreadable: number
 }> {
   const files = await listCodexRollouts(root)
   const metas = await mapWithConcurrency(files, CONCURRENCY, (f) => resolve('codex', f))
@@ -224,7 +252,8 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
     })
     out.push(title === meta.title ? meta : { ...meta, title })
   }
-  return { metas: out, hiddenSessionIds }
+  const listed = new Set(files.map(sessionIdFromPath))
+  return { metas: out, hiddenSessionIds, unreadable: codexCoverageGap(threads, listed, out, Date.now()) }
 }
 
 /** Resolve a batch of cwds to their projects in one call (see {@link ProjectRoots.resolveAll}). */
@@ -405,5 +434,9 @@ export async function indexConversations(
   }
 
   result.sort((a, b) => b.latestMtime - a.latestMtime)
-  return { groups: result, hiddenSessionIds: codex.hiddenSessionIds.sort() }
+  return {
+    groups: result,
+    hiddenSessionIds: codex.hiddenSessionIds.sort(),
+    ...(codex.unreadable > 0 ? { codexUnreadable: codex.unreadable } : {})
+  }
 }

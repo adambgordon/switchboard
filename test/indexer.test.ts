@@ -4,9 +4,20 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { zstdCompressSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { existenceProbe, indexConversations } from '../src/main/sessions/indexer'
+import { codexCoverageGap, existenceProbe, indexConversations } from '../src/main/sessions/indexer'
+import type { CodexThreadRow } from '../src/main/sessions/codexThreadsDb'
+import type { ConversationMeta } from '../src/shared/types'
+import { createRequire } from 'node:module'
 import { nodeRootFs, ProjectRoots } from '../src/main/sessions/projectRoot'
 import { listCodexRollouts } from '../src/main/sessions/codexRollout'
+
+// node:sqlite is a recent built-in, so the suite that needs it is skipped where it is absent.
+let DatabaseSync: typeof import('node:sqlite').DatabaseSync | undefined
+try {
+  DatabaseSync = createRequire(import.meta.url)('node:sqlite').DatabaseSync
+} catch {
+  DatabaseSync = undefined
+}
 
 /** Base for test temp dirs. */
 const TMP_BASE = tmpdir()
@@ -398,6 +409,51 @@ describe('indexConversations compressed Codex rollouts', () => {
         [CWD_B, [paired]],
         [CWD_A, [compressed, plain]]
       ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('codexCoverageGap', () => {
+  const NOW = 1_800_000_000_000
+  const MINUTE = 60_000
+  const row = (conversationUpdatedAt?: number): CodexThreadRow => ({ title: '', firstUserMessage: '', archived: false, conversationUpdatedAt })
+
+  it('counts conversations with no rollout once they are past the grace period, and partial histories', () => {
+    const threads = new Map([
+      ['missing', row(NOW - 6 * MINUTE)],
+      ['starting', row(NOW - 4 * MINUTE)],
+      ['found', row(NOW - 60 * MINUTE)],
+      ['not-a-conversation', row()]
+    ])
+    const shown = [{ sessionId: 'found' }, { sessionId: 'partial', codexHistoryBase: true }] as ConversationMeta[]
+    expect(codexCoverageGap(threads, new Set(['found', 'partial']), shown, NOW)).toBe(2)
+  })
+
+  it('is zero when every conversation Codex lists has a rollout', () => {
+    const threads = new Map([['a', row(NOW - 60 * MINUTE)], ['b', row(NOW - 60 * MINUTE)]])
+    expect(codexCoverageGap(threads, new Set(['a', 'b', 'c']), [], NOW)).toBe(0)
+  })
+})
+
+describe.skipIf(!DatabaseSync)('indexConversations Codex coverage', () => {
+  it('reports a conversation Codex lists that has no rollout, and finds compressed ones', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-coverage-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const compressed = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await compressCodexRollout(codexRoot, compressed, false)
+      const db = new DatabaseSync!(path.join(root, 'state_5.sqlite'))
+      db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, archived INTEGER,
+        updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
+      const ins = db.prepare(`INSERT INTO threads VALUES (?, '', '', 0, 1000000000, NULL, 'hi', NULL, 'cli')`)
+      ins.run(compressed)
+      ins.run(randomUUID())
+      db.close()
+      const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([compressed])
+      expect(snapshot.codexUnreadable).toBe(1)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

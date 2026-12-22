@@ -15,7 +15,7 @@ export function retainHiddenSessions(
     if (conversations.length === group.conversations.length) return [group]
     return [{ ...group, conversations, latestMtime: Math.max(...conversations.map((meta) => meta.mtime)) }]
   }).sort((a, b) => b.latestMtime - a.latestMtime)
-  return { groups, hiddenSessionIds: [...hidden].sort() }
+  return { ...snapshot, groups, hiddenSessionIds: [...hidden].sort() }
 }
 
 export function visibleTabLayout(

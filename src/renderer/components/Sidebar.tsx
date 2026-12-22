@@ -31,6 +31,8 @@ interface Props {
   onSetAllCollapsed: (collapsed: boolean) => void
   /** True during the initial conversation index, before the model is populated. */
   loading: boolean
+  /** Codex conversations that could not be read, announced above the rows when there are any. */
+  codexUnreadable?: number
   /** Conversations another window holds tabs for — those rows say so in their hover, since clicking
    *  one raises that window instead of opening here. */
   openElsewhere: Set<string>
@@ -215,6 +217,7 @@ export default function Sidebar({
   density,
   onSetAllCollapsed,
   loading,
+  codexUnreadable = 0,
   openElsewhere,
   selectedSessionId,
   picked,
@@ -623,6 +626,11 @@ export default function Sidebar({
         data-block={mode === 'folders' ? FOLDERS_BLOCK : undefined}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       >
+        {!loading && codexUnreadable > 0 && (
+          <div className="sb-rail-notice" role="status">
+            {codexUnreadable} Codex {codexUnreadable === 1 ? 'conversation' : 'conversations'} couldn&apos;t be read
+          </div>
+        )}
         {loading ? (
           <div className="sb-rail-empty">
             <div className="sb-rail-empty-mark" />

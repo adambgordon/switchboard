@@ -316,6 +316,18 @@ describe('extractCodexMetaFromText', () => {
     expect(meta).toMatchObject({ headless: true, cwd: '/Users/dev/foo', messageCount: 3 })
   })
 
+  it('flags a rollout whose own session_meta declares a history base', () => {
+    const base = { thread_id: 'parent', end_ordinal_exclusive: 4 }
+    const own = interactiveLines()
+    const declared = own.map((l) => (l as { type: string }).type === 'session_meta'
+      ? { ...(l as object), payload: { ...(l as { payload: object }).payload, history_base: base } }
+      : l)
+    expect(extractCodexMetaFromText(jsonl(declared), 'abc', 1, 1)?.codexHistoryBase).toBe(true)
+    // A later session_meta, as a fork copies its parent's, is not this rollout's own.
+    const copied = [...own, { timestamp: TS, type: 'session_meta', payload: { cwd: '/elsewhere', history_base: base } }]
+    expect(extractCodexMetaFromText(jsonl(copied), 'abc', 1, 1)?.codexHistoryBase).toBeUndefined()
+  })
+
   it('surfaces the subagent thread source for index filtering', () => {
     const meta = extractCodexMetaFromText(
       jsonl(interactiveLines({ threadSource: 'subagent' })),

@@ -23,6 +23,10 @@ describe('session visibility', () => {
     expect(retainHiddenSessions({ groups: [{ ...group, conversations: [group.conversations[0]] }], hiddenSessionIds: [] }, hidden).groups).toEqual([])
   })
 
+  it('keeps the count of unreadable Codex conversations', () => {
+    expect(retainHiddenSessions({ groups: [], hiddenSessionIds: [], codexUnreadable: 3 }, hidden).codexUnreadable).toBe(3)
+  })
+
   it('prunes saved panes using the same selected-neighbor rule as live bulk close', () => {
     const saved = { panes: [
       { sessionIds: ['A', 'H', 'C', 'D'], activeSessionId: 'H' },

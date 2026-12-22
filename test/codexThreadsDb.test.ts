@@ -89,6 +89,34 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     expect(readCodexThreads(home).size).toBe(0)
   })
 
+  it('dates only the threads Codex lists as conversations', async () => {
+    const home = freshHome()
+    const db = new DatabaseSync!(path.join(home, 'state_5.sqlite'))
+    db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, archived INTEGER,
+      updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
+    const ins = db.prepare(`INSERT INTO threads (id, title, first_user_message, archived, updated_at, updated_at_ms,
+      preview, attached_thread_parent_id, source) VALUES (?, '', '', ?, ?, ?, ?, ?, ?)`)
+    ins.run('terminal', 0, 5, 5_123, 'hi', null, 'cli')
+    ins.run('editor', 0, 7, null, 'hi', null, 'vscode')
+    ins.run('delegated', 0, 5, 5_000, 'hi', null, '{"subagent":"review"}')
+    ins.run('one-shot', 0, 5, 5_000, 'hi', null, 'exec')
+    ins.run('attached', 0, 5, 5_000, 'hi', 'terminal', 'cli')
+    ins.run('unstarted', 0, 5, 5_000, '', null, 'cli')
+    ins.run('archived', 1, 5, 5_000, 'hi', null, 'cli')
+    db.close()
+    const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
+    const dated = [...readCodexThreads(home)].map(([id, row]) => [id, row.conversationUpdatedAt])
+    expect(dated).toEqual([
+      ['terminal', 5_123],
+      ['editor', 7_000],
+      ['delegated', undefined],
+      ['one-shot', undefined],
+      ['attached', undefined],
+      ['unstarted', undefined],
+      ['archived', undefined]
+    ])
+  })
+
   it('returns an empty map (never throws) when the threads table is missing', async () => {
     const home = freshHome()
     makeStateDb(home, 5, [], false)

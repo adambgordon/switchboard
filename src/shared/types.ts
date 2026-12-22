@@ -188,6 +188,11 @@ export interface ConversationMeta {
   threadSource?: string
   /** Codex delegation identified from session metadata, including guardian reviews. */
   codexSubagent?: boolean
+  /**
+   * Codex: the rollout declares a `history_base`, so its start lives in another rollout and this one
+   * holds only the rest of the conversation.
+   */
+  codexHistoryBase?: boolean
   /** true when this is a freshly-started session with no persisted history yet. */
   provisional?: boolean
 }
@@ -235,6 +240,11 @@ export interface TranscriptReply {
 export interface ConversationIndexSnapshot {
   groups: ConversationGroup[]
   hiddenSessionIds: string[]
+  /**
+   * Codex conversations Switchboard could not read in full: ones Codex lists that have no rollout here,
+   * and listed ones whose history starts in another rollout. Absent when there are none.
+   */
+  codexUnreadable?: number
 }
 
 export interface ConversationGroup {

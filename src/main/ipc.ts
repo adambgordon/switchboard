@@ -657,6 +657,10 @@ let lastBroadcastSig: string | null = null
 const LIVE_TICK_MS = 500
 const LIVE_INDEX_WINDOW_MS = 2500
 
+// Dev/QA: SWITCHBOARD_FAKE_CODEX_GAP=<n> reports n unreadable Codex conversations, so the rail's notice
+// can be looked at. Inert unless set to a positive number.
+const fakeCodexGap = Number.parseInt(process.env.SWITCHBOARD_FAKE_CODEX_GAP ?? '', 10)
+
 function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(channel, ...args)
@@ -677,7 +681,8 @@ const conversationIndex = new LatestTask(
     // Only a pass that completed may close the launch window and forget unlisted files.
     store.endPass()
     notificationIndexSettled = settleNotificationIndex(freshAtStart, store.pendingCount(), () => void reindexAndBroadcast())
-    return retainHiddenSessions(snapshot, hiddenSessionIds)
+    const visible = retainHiddenSessions(snapshot, hiddenSessionIds)
+    return fakeCodexGap > 0 ? { ...visible, codexUnreadable: fakeCodexGap } : visible
   },
   (snapshot) => {
     scheduleRevalidation()

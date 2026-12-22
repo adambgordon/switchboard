@@ -54,10 +54,24 @@ export interface CodexThreadRow {
   /** Codex's own archived flag (`archived` INTEGER, 0/1) — archived threads are hidden from its own
    *  list, so Switchboard drops them too, keeping the two browsers in sync. */
   archived: boolean
+  /**
+   * When Codex last updated the thread (ms), present only for a thread Codex lists as an interactive
+   * conversation of its own: unarchived, with a first message, not attached to a parent, and started
+   * from its terminal or editor clients. Absent too when the database predates those columns.
+   */
+  conversationUpdatedAt?: number
 }
 
 /**
- * Map of Codex sessionId (== threadId) -> { title, archived }, read from the newest `state_*.sqlite`.
+ * The threads Codex itself lists as conversations, matching the core of its own interactive-thread
+ * index. Separate from the title read, so a database without these columns still yields titles.
+ */
+const CONVERSATIONS_SQL = `SELECT id, COALESCE(updated_at_ms, updated_at * 1000) AS updated FROM threads
+  WHERE archived = 0 AND preview <> '' AND attached_thread_parent_id IS NULL AND source IN ('cli', 'vscode')`
+
+/**
+ * Map of Codex sessionId (== threadId) -> { title, archived, conversationUpdatedAt }, read from the
+ * newest `state_*.sqlite`.
  * Includes EVERY thread row, so the caller can both prefer the DB title and drop archived ids; the
  * title is the raw value ('' when absent) — the indexer applies the non-empty check. Returns an empty
  * map on any failure (missing DB, schema drift, or a readonly-open race while Codex is mid-write —
@@ -81,6 +95,14 @@ export function readCodexThreads(home: string = defaultCodexHome()): Map<string,
         firstUserMessage: typeof row.first_user_message === 'string' ? row.first_user_message : '',
         archived: !!row.archived
       })
+    }
+    try {
+      for (const row of db.prepare(CONVERSATIONS_SQL).all() as Array<Record<string, unknown>>) {
+        const thread = typeof row.id === 'string' ? threads.get(row.id) : undefined
+        if (thread && typeof row.updated === 'number') thread.conversationUpdatedAt = row.updated
+      }
+    } catch {
+      /* an older schema: titles only */
     }
   } catch {
     return threads

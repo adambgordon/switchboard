@@ -249,6 +249,14 @@
   color: var(--ink-ghost);
   line-height: 1.45;
 }
+/* A one-line report above the rows of conversations the rail cannot show. Neutral ink, because it
+   reports rather than warns, and inset to line up with the rows' text. */
+.sb-rail-notice {
+  padding: 0 calc(var(--rail-text-inset) - var(--rail-inset) - var(--bar-thin)) 2px;
+  font-size: var(--text-xs);
+  color: var(--ink-faint);
+  line-height: 1.45;
+}
 
 /* Selection and hover SNAP: easing the selected fill in on the new row and out on the old one reads
    as a selection lag on every arrow key and click. */

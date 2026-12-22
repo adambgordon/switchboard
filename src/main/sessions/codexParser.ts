@@ -341,6 +341,7 @@ export function extractCodexMetaFromText(
   let originator: string | null = null
   let threadSource: string | null = null
   let codexSubagent = false
+  let historyBase: boolean | null = null
   let version: string | null = null
   let model: string | null = null
   let firstUser: string | null = null
@@ -385,6 +386,8 @@ export function extractCodexMetaFromText(
     const at = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN
 
     if (obj.type === 'session_meta') {
+      // The first one is the rollout's own; a fork's head can go on to copy its parent's.
+      historyBase ??= payload.history_base != null
       const source = asRecord(payload.source)
       codexSubagent ||= payload.thread_source === 'subagent' ||
         payload.thread_source === 'guardian_review' ||
@@ -578,6 +581,7 @@ export function extractCodexMetaFromText(
     threadSource: threadSource ?? undefined,
     codexSubagent,
     ...(headless ? { headless } : {}),
+    ...(historyBase ? { codexHistoryBase: true } : {}),
     provisional: false
   }
 }

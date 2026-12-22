@@ -169,7 +169,7 @@ const NO_FOLDERS: readonly ChooserFolder[] = []
 const WHATS_NEW_DELAY_MS = 600
 
 export default function App() {
-  const { groups, hiddenSessionIds, loading } = useSessions()
+  const { groups, hiddenSessionIds, codexUnreadable, loading } = useSessions()
   const hiddenSessionIdsRef = useRef(hiddenSessionIds)
   hiddenSessionIdsRef.current = hiddenSessionIds
   const ptys = usePtys()
@@ -2716,6 +2716,7 @@ export default function App() {
             density={railDensity}
             onSetAllCollapsed={setAllCollapsed}
             loading={loading}
+            codexUnreadable={codexUnreadable}
             selectedSessionId={selectedId}
             picked={railPicks.ids}
             onPick={pickRow}
