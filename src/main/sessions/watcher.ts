@@ -17,7 +17,7 @@
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { watch, type FSWatcher } from 'chokidar'
-import { defaultCodexRoot } from './codexParser'
+import { codexWatchGlobs, defaultCodexRoot } from './codexRollout'
 
 export interface SessionWatcherOptions {
   /** Claude Code projects root to watch. Defaults to `~/.claude/projects`. */
@@ -36,7 +36,8 @@ function defaultProjectsRoot(): string {
 }
 
 /**
- * Watches both roots' `**\/*.jsonl` for add/change/unlink and invokes a debounced `onChange`.
+ * Watches both roots' session files (Codex's in either rollout form) for add/change/unlink and
+ * invokes a debounced `onChange`.
  * `start()` is idempotent; `stop()` tears the watcher down and is safe to call when not started.
  * Construction/start never throw if a root does not yet exist (chokidar tolerates a missing path).
  */
@@ -61,10 +62,7 @@ export class SessionWatcher {
     if (this.watcher) return
 
     // Watch both agents' roots in one watcher (chokidar accepts an array of globs).
-    const globs = [
-      path.join(this.claudeRoot, '**', '*.jsonl'),
-      path.join(this.codexRoot, '**', '*.jsonl')
-    ]
+    const globs = [path.join(this.claudeRoot, '**', '*.jsonl'), ...codexWatchGlobs(this.codexRoot)]
     const watcher = watch(globs, {
       ignoreInitial: true,
       // Wait for writes to settle so we read complete lines, not partial flushes.

@@ -1,11 +1,12 @@
-import { access, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { zstdCompressSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { existenceProbe, indexConversations } from '../src/main/sessions/indexer'
 import { nodeRootFs, ProjectRoots } from '../src/main/sessions/projectRoot'
-import { listCodexRollouts } from '../src/main/sessions/codexParser'
+import { listCodexRollouts } from '../src/main/sessions/codexRollout'
 
 /** Base for test temp dirs. */
 const TMP_BASE = tmpdir()
@@ -99,6 +100,15 @@ async function writeCodexRollout(
   const seconds = mtimeMs / 1000
   await utimes(file, seconds, seconds)
   return id
+}
+
+/** Compress a rollout written by {@link writeCodexRollout} the way Codex does, keeping its mtime. */
+async function compressCodexRollout(root: string, id: string, keepPlain: boolean): Promise<void> {
+  const plain = path.join(root, '2026', '07', '27', `rollout-2026-07-27T12-00-00-${id}.jsonl`)
+  const { mtime } = await stat(plain)
+  await writeFile(`${plain}.zst`, zstdCompressSync(await readFile(plain)))
+  await utimes(`${plain}.zst`, mtime, mtime)
+  if (!keepPlain) await unlink(plain)
 }
 
 const CWD_A = '/home/user/project-one'
@@ -349,6 +359,27 @@ describe('indexConversations Codex subagent filtering', () => {
 
       expect(groups).toHaveLength(1)
       expect(groups[0].conversations.map((conversation) => conversation.sessionId)).toEqual([parent])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('indexConversations compressed Codex rollouts', () => {
+  it('indexes a compressed rollout under its id, and one present in both forms as a single row', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-zst-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const plain = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      const compressed = await writeCodexRollout(codexRoot, CWD_A, 'user', 2_000_000_000_000)
+      await compressCodexRollout(codexRoot, compressed, false)
+      const paired = await writeCodexRollout(codexRoot, CWD_B, 'user', 3_000_000_000_000)
+      await compressCodexRollout(codexRoot, paired, true)
+      const { groups } = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(groups.map((g) => [g.cwd, g.conversations.map((c) => c.sessionId)])).toEqual([
+        [CWD_B, [paired]],
+        [CWD_A, [compressed, plain]]
+      ])
     } finally {
       await rm(root, { recursive: true, force: true })
     }

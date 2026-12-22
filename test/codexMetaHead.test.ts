@@ -1,8 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { zstdCompressSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { extractCodexMeta } from '../src/main/sessions/codexParser'
+import { extractCodexMeta, parseCodexTranscript } from '../src/main/sessions/codexParser'
 
 const ID = '00000000-0000-7000-8000-000000000001'
 const TS = '2026-07-27T12:00:00.000Z'
@@ -31,6 +33,21 @@ async function rollout(text: string): Promise<string> {
   const file = path.join(dir, `rollout-2026-07-27T12-00-0${n++}-${ID}.jsonl`)
   await writeFile(file, text, 'utf8')
   return file
+}
+
+/** The same rollout as one zstd frame, cut to `keep` of its bytes when given. */
+async function compressedRollout(text: string, keep?: number): Promise<string> {
+  const file = path.join(dir, `rollout-2026-07-27T12-00-0${n++}-${ID}.jsonl.zst`)
+  const frame = zstdCompressSync(Buffer.from(text, 'utf8'))
+  await writeFile(file, keep === undefined ? frame : frame.subarray(0, keep))
+  return file
+}
+
+/** Hex text that compresses only about 2:1, so it spans many zstd blocks. */
+function noise(bytes: number): string {
+  let out = ''
+  for (let i = 0; out.length < bytes; i++) out += createHash('sha256').update(String(i)).digest('hex')
+  return out.slice(0, bytes)
 }
 
 beforeAll(async () => {
@@ -98,5 +115,50 @@ describe('extractCodexMeta — subagent answered from the session_meta head', ()
       await rollout(jsonl([sessionMeta({ thread_source: 'subagent', originator: 'codex_exec' }), ...TAIL]))
     )
     expect(meta).toBeNull()
+  })
+})
+
+describe('extractCodexMeta — compressed rollouts', () => {
+  const sameApartFromFile = async (text: string): Promise<void> => {
+    // Compression keeps the plain file's mtime.
+    const plainFile = await rollout(text)
+    const file = await compressedRollout(text)
+    await utimes(plainFile, 1_800_000_000, 1_800_000_000)
+    await utimes(file, 1_800_000_000, 1_800_000_000)
+    const plain = await extractCodexMeta(plainFile)
+    const compressed = await extractCodexMeta(file)
+    expect(compressed).not.toBeNull()
+    expect(compressed?.birthtimeMs).toBeUndefined()
+    expect(compressed?.sizeBytes).toBe((await stat(file)).size)
+    const { sizeBytes: _a, birthtimeMs: _b, ...rest } = plain!
+    const { sizeBytes: _c, ...restCompressed } = compressed!
+    expect(restCompressed).toEqual(rest)
+  }
+
+  it('gives a conversation the plain form\'s metadata, apart from size and creation time', async () => {
+    await sameApartFromFile(jsonl([sessionMeta({ thread_source: 'user' }), ...TAIL]))
+  })
+
+  it('gives a subagent the plain form\'s head answer, apart from size and creation time', async () => {
+    await sameApartFromFile(jsonl([sessionMeta({ thread_source: 'subagent' }), ...TAIL]))
+  })
+
+  it('answers a subagent from the head without decoding the rest of the frame', async () => {
+    const text = jsonl([sessionMeta({ thread_source: 'subagent' }), ...TAIL]) + noise(4 * 1024 * 1024) + '\n'
+    const whole = zstdCompressSync(Buffer.from(text))
+    // A frame cut in half cannot be decoded whole, so only a head-only read can answer.
+    const meta = await extractCodexMeta(await compressedRollout(text, whole.length >> 1))
+    expect(meta).toMatchObject({ codexSubagent: true, messageCount: 0 })
+  })
+
+  it('reads nothing from a truncated frame that the head cannot answer', async () => {
+    const text = jsonl([sessionMeta({ thread_source: 'user' }), ...TAIL]) + noise(4 * 1024 * 1024) + '\n'
+    const whole = zstdCompressSync(Buffer.from(text))
+    expect(await extractCodexMeta(await compressedRollout(text, whole.length >> 1))).toBeNull()
+  })
+
+  it('parses the same transcript from both forms', async () => {
+    const text = jsonl([sessionMeta({}), ...TAIL])
+    expect(await parseCodexTranscript(await compressedRollout(text))).toEqual(await parseCodexTranscript(await rollout(text)))
   })
 })
