@@ -1,5 +1,18 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { AppWindow, ArrowDownCircle, Bell, Close, DashedCircle, Flask, Help, Keyboard, Palette, Reset, Warning } from './icons'
+import {
+  AppWindow,
+  ArrowDownCircle,
+  Bell,
+  Close,
+  DashedCircle,
+  Flask,
+  Help,
+  Keyboard,
+  LifeBuoy,
+  Palette,
+  Reset,
+  Warning
+} from './icons'
 import { DOT_COLOR_COMMIT_MS, DOT_COLOR_PLACEHOLDER, shouldCommit } from '../lib/dotColor'
 import { SLIDER_STEPS, positionForValue, valueForPosition } from '../lib/maxLiveScale'
 import { AGENTS, type AgentKind } from '@shared/types'
@@ -69,7 +82,7 @@ const DOT_COLOR_TIP =
 const CAP_TIP =
   "Each live session is a real agent process with its own terminal. At the limit, starting another reclaims whichever session has been idle longest — sessions still working are never stopped, and you're never blocked from starting a new one. Raising the limit means a higher cap on resource consumption: more memory, CPU, and GPU per live terminal. This is intended to prevent agent processes from overwhelming your machine. Increase at your own risk."
 
-type Page = 'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq'
+type Page = 'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq' | 'help'
 
 interface NavItem {
   page: Page
@@ -88,6 +101,7 @@ const NAV: NavItem[][] = [
   ],
   [
     { page: 'faq', label: 'FAQ', Icon: Help },
+    { page: 'help', label: 'Help', Icon: LifeBuoy },
     { page: 'shortcuts', label: 'Keyboard Shortcuts', Icon: Keyboard }
   ],
   [{ page: 'beta', label: 'Beta Features', Icon: Flask }]
@@ -212,6 +226,9 @@ function groupsFor(tabsEnabled: boolean, markdownCopy: boolean): Group[] {
     }
   ]
 }
+
+/** Switchboard's public repository, which the Help page points to. */
+const REPO_URL = 'https://github.com/adambgordon/switchboard'
 
 // A few orientation notes for the FAQ page — the non-obvious interactions worth surfacing.
 const FAQ: Faq[] = [
@@ -355,7 +372,7 @@ interface Props {
 /**
  * The Preferences modal — a left nav over the shared scrim+card, in three alphabetical sections split
  * by hairlines: the settings pages (Appearance / General / Notifications / Updates), the reference pages
- * (FAQ / Keyboard Shortcuts), then Beta Features on its own. The page id `application` is labeled
+ * (FAQ / Help / Keyboard Shortcuts), then Beta Features on its own. The page id `application` is labeled
  * General. Appearance holds the app theme, dock icon, sidebar density and the tabs / split / windows
  * setting with its tab overflow; General holds the live-session cap, Markdown copy and the new-conversation default agent; Beta Features holds
  * moving stopped conversations down and the liveness dot color; Notifications holds the banner choices;
@@ -738,6 +755,30 @@ export default function SettingsModal({
                     </div>
                   </div>
                 ))}
+              </div>
+            ) : page === 'help' ? (
+              <div className="sb-faq">
+                <div className="sb-faq-item">
+                  <div className="sb-faq-q">Ask an agent</div>
+                  <div className="sb-faq-a">
+                    Switchboard&apos;s code and docs are public, so Claude Code or Codex can answer questions
+                    about it. Ask any question about Switchboard and point the agent at{' '}
+                    <code>{REPO_URL}</code>.
+                  </div>
+                </div>
+                <div className="sb-faq-item">
+                  <div className="sb-faq-q">Report an issue</div>
+                  <div className="sb-faq-a">
+                    Found a bug, or want something to work differently?
+                  </div>
+                  <button
+                    type="button"
+                    className="sb-setting-btn sb-help-action"
+                    onClick={() => window.api.openExternal(`${REPO_URL}/issues/new`)}
+                  >
+                    Open a GitHub issue
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="sb-faq">

@@ -91,4 +91,17 @@ describe('notification previews', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+
+  it('never reads a compressed rollout, whose end is not text', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'notification-preview-'))
+    try {
+      // Plain text under a compressed name, so only the name can stop the read.
+      const file = join(directory, 'rollout.jsonl.zst')
+      const row = { type: 'event_msg', timestamp, payload: { type: 'task_complete', turn_id: 't1', last_agent_message: 'Found' } }
+      await writeFile(file, lines(row))
+      await expect(readNotificationPreview(file, 'codex', finished)).resolves.toBeNull()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 })

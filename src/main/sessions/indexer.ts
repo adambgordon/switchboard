@@ -14,10 +14,17 @@
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type { AgentKind, ConversationGroup, ConversationIndexSnapshot, ConversationMeta } from '../../shared/types'
+import type {
+  AgentKind,
+  CodexGap,
+  ConversationGroup,
+  ConversationIndexSnapshot,
+  ConversationMeta
+} from '../../shared/types'
 import { extractMeta } from './parser'
-import { defaultCodexRoot, extractCodexMeta, listCodexRollouts } from './codexParser'
-import { readCodexThreads } from './codexThreadsDb'
+import { extractCodexMeta } from './codexParser'
+import { defaultCodexRoot, listCodexRollouts, sessionIdFromPath } from './codexRollout'
+import { readCodexThreads, type CodexThreadRow } from './codexThreadsDb'
 import { readCodexSessionNames, resolveCodexTitle } from './codexSessionIndex'
 import { ProjectRoots, type ProjectRoot } from './projectRoot'
 
@@ -182,13 +189,47 @@ async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<Co
 }
 
 /**
- * Gather Codex conversation metadata from the sessions root. `extractCodexMeta` already returns null
- * for non-interactive (`codex exec`) rollouts; here we additionally drop zero-message and subagent
- * threads and report their ids separately. Empty results if the root is missing.
+ * How long a thread Codex lists may go without a rollout before it counts as unreadable. Codex records
+ * a new thread in its database before it creates the rollout, which waits until the thread's first
+ * input is saved, so a younger gap can be a conversation still starting.
  */
-async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
+const CODEX_COVERAGE_GRACE_MS = 5 * 60_000
+
+/**
+ * The Codex conversations Switchboard cannot read in full: threads Codex lists as conversations that
+ * have no rollout among `listed` (past the grace period), plus conversations in `metas` whose history
+ * starts in another rollout. A gap means Codex stores conversations in a way this reader does not
+ * follow. Null when there is none.
+ */
+export function codexCoverageGap(
+  threads: ReadonlyMap<string, CodexThreadRow>,
+  listed: ReadonlySet<string>,
+  metas: readonly ConversationMeta[],
+  now: number
+): CodexGap | null {
+  const partial = metas.filter((meta) => meta.codexHistoryBase).length
+  let missing = 0
+  for (const [id, row] of threads) {
+    const updatedAt = row.conversationUpdatedAt
+    if (updatedAt !== undefined && !listed.has(id) && now - updatedAt >= CODEX_COVERAGE_GRACE_MS) missing += 1
+  }
+  return missing + partial > 0 ? { missing, partial } : null
+}
+
+/**
+ * Gather Codex conversation metadata from the sessions root. Drops one-shot (`headless`, e.g.
+ * `codex exec`) and zero-message rollouts, and drops subagent threads while reporting their ids
+ * separately. A headless rollout is left out without being hidden, like a headless Claude transcript.
+ * Empty results if the root is missing.
+ */
+async function indexCodexMetas(
+  root: string,
+  resolve: MetaResolver,
+  previousGap: CodexGap | 'unknown' | null
+): Promise<{
   metas: ConversationMeta[]
   hiddenSessionIds: string[]
+  gap: CodexGap | 'unknown' | null
 }> {
   const files = await listCodexRollouts(root)
   const metas = await mapWithConcurrency(files, CONCURRENCY, (f) => resolve('codex', f))
@@ -200,20 +241,25 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
   // durable `session_index.jsonl`; resolveCodexTitle prefers a distinct DB title, else the session
   // name, else the rollout-derived one — so a reverted DB title still surfaces the real rename. Spread
   // so the overlay doesn't mutate the cached meta (the cache keys on file mtime/size, not title).
-  const threads = readCodexThreads(path.dirname(root))
+  const { threads, read } = readCodexThreads(path.dirname(root))
   const sessionNames = readCodexSessionNames(path.dirname(root))
 
   const out: ConversationMeta[] = []
   const hiddenSessionIds: string[] = []
+  // A fork whose history is all in its base has no messages of its own here, though Codex lists it.
+  const unshownPartial: ConversationMeta[] = []
   for (const meta of metas) {
-    if (!meta) continue
+    if (!meta || meta.headless) continue
     if (meta.codexSubagent) {
       hiddenSessionIds.push(meta.sessionId)
       continue
     }
-    if (meta.messageCount === 0) continue
     const row = threads.get(meta.sessionId)
     if (row?.archived) continue
+    if (meta.messageCount === 0) {
+      if (meta.codexHistoryBase) unshownPartial.push(meta)
+      continue
+    }
     const title = resolveCodexTitle({
       rolloutTitle: meta.title,
       dbTitle: row?.title ?? null,
@@ -222,7 +268,13 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
     })
     out.push(title === meta.title ? meta : { ...meta, title })
   }
-  return { metas: out, hiddenSessionIds }
+  const listed = new Set(files.map(sessionIdFromPath))
+  // An unread index proves nothing missing. Repeat the last answer, or report unknown, because a false
+  // "none" would also clear the notice's dismissal.
+  const gap = read
+    ? codexCoverageGap(threads, listed, [...out, ...unshownPartial], Date.now())
+    : previousGap ?? 'unknown'
+  return { metas: out, hiddenSessionIds, gap }
 }
 
 /** Resolve a batch of cwds to their projects in one call (see {@link ProjectRoots.resolveAll}). */
@@ -246,6 +298,8 @@ export interface IndexOptions {
    * what the index does with the result. Must never reject: resolve null for "no metadata".
    */
   resolveMeta?: MetaResolver
+  /** The Codex gap the last pass reported, repeated when this pass cannot read Codex's index. */
+  previousCodexGap?: CodexGap | 'unknown' | null
 }
 
 /** Metadata for one listed session file of the given agent; null when it has none. */
@@ -364,7 +418,7 @@ export async function indexConversations(
 
   const [claudeMetas, codex] = await Promise.all([
     indexClaudeMetas(claudeRoot, resolve),
-    indexCodexMetas(codexSessionsRoot, resolve)
+    indexCodexMetas(codexSessionsRoot, resolve, options.previousCodexGap ?? null)
   ])
 
   const groups = new Map<string, ConversationMeta[]>()
@@ -403,5 +457,9 @@ export async function indexConversations(
   }
 
   result.sort((a, b) => b.latestMtime - a.latestMtime)
-  return { groups: result, hiddenSessionIds: codex.hiddenSessionIds.sort() }
+  return {
+    groups: result,
+    hiddenSessionIds: codex.hiddenSessionIds.sort(),
+    ...(codex.gap ? { codexGap: codex.gap } : {})
+  }
 }

@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import type { ConversationMeta } from '../src/shared/types'
-import { retainHiddenSessions, visibleTabDrag, visibleTabLayout } from '../src/shared/sessionVisibility'
+import {
+  retainHiddenSessions,
+  unavailableSessionIndex,
+  visibleTabDrag,
+  visibleTabLayout
+} from '../src/shared/sessionVisibility'
 import { paneReducer, restorePaneLayout, snapshotPaneLayout } from '../src/renderer/lib/paneModel'
 
 const hidden = new Set(['H', 'J'])
 
 describe('session visibility', () => {
+  it('answers a failed index with no rows, the hidden ids and an unknown Codex gap', () => {
+    expect(unavailableSessionIndex(hidden)).toEqual({ groups: [], hiddenSessionIds: ['H', 'J'], codexGap: 'unknown' })
+  })
+
   it('retains positive evidence across an empty scan without hiding an unknown id', () => {
     const empty = retainHiddenSessions({ groups: [], hiddenSessionIds: [] }, hidden)
     expect(empty.hiddenSessionIds).toEqual(['H', 'J'])
@@ -21,6 +30,11 @@ describe('session visibility', () => {
     expect(result.groups[0].latestMtime).toBe(2)
     expect(group.conversations).toHaveLength(2)
     expect(retainHiddenSessions({ groups: [{ ...group, conversations: [group.conversations[0]] }], hiddenSessionIds: [] }, hidden).groups).toEqual([])
+  })
+
+  it('keeps the unreadable Codex conversations', () => {
+    const codexGap = { missing: 2, partial: 1 }
+    expect(retainHiddenSessions({ groups: [], hiddenSessionIds: [], codexGap }, hidden).codexGap).toBe(codexGap)
   })
 
   it('prunes saved panes using the same selected-neighbor rule as live bulk close', () => {

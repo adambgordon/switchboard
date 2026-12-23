@@ -10,6 +10,10 @@
  * earlier ones read. A rewrite that leaves the size growing and the last {@link FINGERPRINT_BYTES}
  * bytes before the offset intact goes unnoticed; both agents only append.
  *
+ * A compressed Codex rollout is never appended to, and offsets into its decoded bytes say nothing about
+ * its size on disk, so it is never tailed: it is decoded and parsed whole, and that parse is reused
+ * while the file's device, inode, size and mtime stay the same. Any change starts a new epoch.
+ *
  * Pure Node — no Electron. Read errors reject, so the caller can treat the path as stale.
  */
 
@@ -18,6 +22,7 @@ import { open } from 'node:fs/promises'
 import type { AgentKind, TranscriptHave, TranscriptMessage, TranscriptReply } from '../../shared/types'
 import { createClaudeTranscriptFold, parseTranscriptLine, type TranscriptFold } from './parser'
 import { createCodexTranscriptFold, hasLegacyUserStream } from './codexParser'
+import { decompressRollout, isCompressedRollout } from './codexRollout'
 
 /** How many bytes before the offset are compared on each read to notice a file rewritten in place. */
 export const FINGERPRINT_BYTES = 64
@@ -45,6 +50,8 @@ interface Entry {
   /** The bytes ending at `offset`, up to FINGERPRINT_BYTES of them. */
   fingerprint: Buffer
   fold: TranscriptFold
+  /** For a compressed rollout, the size and mtime of the file this parse was decoded from. */
+  sealed?: { size: number; mtimeMs: number }
 }
 
 const NEWLINE = 0x0a
@@ -139,11 +146,14 @@ export class TranscriptTailStore {
     try {
       const st = await file.stat()
       const known = this.entries.get(path)
-      const tailed =
-        known && known.agent === agent && known.dev === st.dev && known.ino === st.ino && st.size >= known.offset
-          ? await this.tail(file, known, st.size)
-          : null
-      entry = tailed ?? (await this.full(file, agent, sessionId, st))
+      const same = known !== undefined && known.agent === agent && known.dev === st.dev && known.ino === st.ino
+      if (isCompressedRollout(path)) {
+        const unchanged = same && known.sealed?.size === st.size && known.sealed.mtimeMs === st.mtimeMs
+        entry = unchanged ? known : await this.full(file, agent, sessionId, st, true)
+      } else {
+        const tailed = same && st.size >= known.offset ? await this.tail(file, known, st.size) : null
+        entry = tailed ?? (await this.full(file, agent, sessionId, st, false))
+      }
     } catch (e) {
       this.entries.delete(path)
       throw e
@@ -202,11 +212,13 @@ export class TranscriptTailStore {
     file: Awaited<ReturnType<typeof open>>,
     agent: AgentKind,
     sessionId: string,
-    st: { dev: number; ino: number; size: number }
+    st: { dev: number; ino: number; size: number; mtimeMs: number },
+    compressed: boolean
   ): Promise<Entry> {
-    const buf = await readRange(file, 0, st.size)
-    this.counters.bytesRead += buf.length
+    const raw = await readRange(file, 0, st.size)
+    this.counters.bytesRead += raw.length
     this.counters.fullParses += 1
+    const buf = compressed ? decompressRollout(raw) : raw
     const { lines, end } = completeLines(buf, 0)
     const fold = newFold(agent, sessionId, lines)
     // A full read seeds the fold from every line, so it has nothing to start over for.
@@ -218,7 +230,8 @@ export class TranscriptTailStore {
       ino: st.ino,
       offset: end,
       fingerprint: Buffer.from(buf.subarray(Math.max(0, end - FINGERPRINT_BYTES), end)),
-      fold
+      fold,
+      ...(compressed ? { sealed: { size: st.size, mtimeMs: st.mtimeMs } } : {})
     }
   }
 }

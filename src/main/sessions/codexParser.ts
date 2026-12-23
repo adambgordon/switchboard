@@ -1,6 +1,7 @@
 /**
  * Read-only parsing of Codex session rollouts
- * (`~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl`).
+ * (`~/.codex/sessions/YYYY/MM/DD/rollout-<ISO>-<uuid>.jsonl`, or the compressed form codexRollout.ts
+ * reads).
  *
  * Each line is `{ timestamp, type, payload }`. Three shapes matter:
  *   - `response_item` — the canonical model thread (OpenAI Responses API items): assistant/user
@@ -28,17 +29,16 @@
  * renderer is shared. Should a rollout ever carry BOTH human-turn streams, the per-kind
  * `user_message` wins: reading both would double every prompt.
  *
- * Only INTERACTIVE sessions (`session_meta.originator === 'codex-tui'`) are parsed into metadata;
- * `codex exec` / non-interactive rollouts (originator `codex_exec`) are dropped. The indexer then
- * removes delegated threads using `session_meta` classification and structured source markers.
+ * Only INTERACTIVE sessions (`session_meta.originator` in {@link INTERACTIVE_ORIGINATORS}) are
+ * conversations. Every other originator (`codex exec`'s `codex_exec`, say) is a one-shot run, and its
+ * metadata is marked `headless` so the indexer leaves it out. The indexer also removes delegated
+ * threads using `session_meta` classification and structured source markers.
  *
  * Pure Node — no Electron, no DOM. Malformed lines are skipped, never thrown. The `*FromText`
  * functions are pure (string in, value out) so they're unit-testable without the filesystem.
  */
 
-import { open, readFile, stat, readdir } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import path from 'node:path'
+import { stat } from 'node:fs/promises'
 import type {
   ConversationMeta,
   ConversationNotificationEvent,
@@ -52,11 +52,7 @@ import type {
 import { isConversationalMessage } from '../../shared/messageCount'
 import { cleanTitle, toPreview, type TranscriptFold } from './parser'
 import { codexNotificationEvent } from './notificationEvent'
-
-/** Default Codex sessions root: `~/.codex/sessions`. */
-export function defaultCodexRoot(): string {
-  return path.join(homedir(), '.codex', 'sessions')
-}
+import { isCompressedRollout, readRolloutBytes, readRolloutChunks, sessionIdFromPath } from './codexRollout'
 
 function splitLines(text: string): string[] {
   const out: string[] = []
@@ -111,6 +107,8 @@ function itemType(payload: Record<string, unknown>): string {
   const item = asRecord(payload.item)
   return item != null && typeof item.type === 'string' ? item.type : ''
 }
+
+const INTERACTIVE_ORIGINATORS: ReadonlySet<string> = new Set(['codex-tui'])
 
 /** A web search's statuses once it is over, whether it found anything or not. */
 const WEB_SEARCH_ENDED = new Set(['completed', 'failed', 'incomplete'])
@@ -178,13 +176,6 @@ function outputText(output: unknown): string {
     if (typeof rec.text === 'string') return rec.text
   }
   return safeStringify(output)
-}
-
-/** The session id is the trailing UUID of `rollout-<ISO>-<uuid>.jsonl` (the ISO also has dashes). */
-export function sessionIdFromPath(filePath: string): string {
-  const base = path.basename(filePath, '.jsonl')
-  const m = base.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i)
-  return m ? m[1] : base
 }
 
 /**
@@ -337,9 +328,9 @@ function codexTailKind(payload: Record<string, unknown>): TranscriptTailKind {
 }
 
 /**
- * Metadata-only pass for the sidebar. Pure. Returns null for non-interactive rollouts
- * (originator !== 'codex-tui') and for rollouts with no cwd. Tokens come from the LAST
- * `token_count` event; turn-state from the task lifecycle plus a pending `request_user_input`.
+ * Metadata-only pass for the sidebar. Pure. Marks a rollout whose originator is outside
+ * {@link INTERACTIVE_ORIGINATORS} `headless`, and returns null for one with no cwd. Tokens come from
+ * the LAST `token_count` event; turn-state from the task lifecycle plus a pending `request_user_input`.
  */
 export function extractCodexMetaFromText(
   text: string,
@@ -351,6 +342,7 @@ export function extractCodexMetaFromText(
   let originator: string | null = null
   let threadSource: string | null = null
   let codexSubagent = false
+  let historyBase: boolean | null = null
   let version: string | null = null
   let model: string | null = null
   let firstUser: string | null = null
@@ -395,6 +387,8 @@ export function extractCodexMetaFromText(
     const at = typeof obj.timestamp === 'string' ? Date.parse(obj.timestamp) : NaN
 
     if (obj.type === 'session_meta') {
+      // The first one is the rollout's own; a fork's head can go on to copy its parent's.
+      historyBase ??= payload.history_base != null
       const source = asRecord(payload.source)
       codexSubagent ||= payload.thread_source === 'subagent' ||
         payload.thread_source === 'guardian_review' ||
@@ -536,9 +530,10 @@ export function extractCodexMetaFromText(
     }
   }
 
-  // Drop non-interactive (codex exec) rollouts and ones with no cwd to group on.
-  if (originator != null && originator !== 'codex-tui') return null
+  // No cwd means nothing to group on. A one-shot run still gets a positive answer, so a metadata
+  // cache can remember it was classified instead of parsing it again on every pass.
   if (cwd == null) return null
+  const headless = originator != null && !INTERACTIVE_ORIGINATORS.has(originator)
 
   const title = cleanTitle(firstUser ?? '') || 'Untitled'
   const preview = toPreview(lastUser ?? firstUser ?? '')
@@ -586,6 +581,8 @@ export function extractCodexMetaFromText(
     lastActivityAt,
     threadSource: threadSource ?? undefined,
     codexSubagent,
+    ...(headless ? { headless } : {}),
+    ...(historyBase ? { codexHistoryBase: true } : {}),
     provisional: false
   }
 }
@@ -593,12 +590,10 @@ export function extractCodexMetaFromText(
 /** Parse a rollout file; file-read errors propagate to the loader for path recovery. */
 export async function parseCodexTranscript(filePath: string): Promise<Transcript> {
   const sessionId = sessionIdFromPath(filePath)
-  const text = await readFile(filePath, 'utf8')
+  const text = (await readRolloutBytes(filePath)).toString('utf8')
   return parseCodexTranscriptText(text, sessionId)
 }
 
-/** Bytes read per step while looking for the end of a rollout's `session_meta` head. */
-const HEAD_CHUNK_BYTES = 64 * 1024
 /** Give up on the head (and read the whole file) past this many bytes. */
 const HEAD_MAX_BYTES = 1024 * 1024
 
@@ -609,39 +604,42 @@ const HEAD_MAX_BYTES = 1024 * 1024
  * is never decoded in halves.
  */
 async function readCodexHead(filePath: string): Promise<string | null> {
-  let handle: Awaited<ReturnType<typeof open>> | null = null
   try {
-    handle = await open(filePath, 'r')
     const lines: string[] = []
     let carry = Buffer.alloc(0)
-    let offset = 0
-    while (offset < HEAD_MAX_BYTES) {
-      const chunk = Buffer.alloc(HEAD_CHUNK_BYTES)
-      const { bytesRead } = await handle.read(chunk, 0, HEAD_CHUNK_BYTES, offset)
-      offset += bytesRead
-      const eof = bytesRead === 0
-      let data = Buffer.concat([carry, chunk.subarray(0, bytesRead)])
-      for (let nl = data.indexOf(0x0a); nl !== -1 || (eof && data.length > 0); nl = data.indexOf(0x0a)) {
-        const end = nl === -1 ? data.length : nl
-        const line = data.subarray(0, end).toString('utf8').trim()
-        data = data.subarray(nl === -1 ? data.length : nl + 1)
+    let seen = 0
+    for await (const chunk of readRolloutChunks(filePath)) {
+      seen += chunk.length
+      let data = Buffer.concat([carry, chunk])
+      for (let nl = data.indexOf(0x0a); nl !== -1; nl = data.indexOf(0x0a)) {
+        const line = data.subarray(0, nl).toString('utf8').trim()
+        data = data.subarray(nl + 1)
         if (line.length === 0) continue
         if (parseLine(line)?.type !== 'session_meta') return lines.join('\n')
         lines.push(line)
       }
-      if (eof) return lines.join('\n')
       carry = data
+      if (seen >= HEAD_MAX_BYTES) return null
     }
-    return null
+    const last = carry.toString('utf8').trim()
+    if (last.length > 0 && parseLine(last)?.type === 'session_meta') lines.push(last)
+    return lines.join('\n')
   } catch {
     return null
-  } finally {
-    await handle?.close().catch(() => {})
   }
 }
 
 /**
- * Metadata-only pass for one rollout file. Null on read failure / non-interactive / no-cwd.
+ * The file's creation time, when it says when the conversation started. A filesystem that does not
+ * track creation reports 0, and compressing a rollout creates a new file, so both leave it absent.
+ */
+function withBirthtime(meta: ConversationMeta, filePath: string, birthtimeMs: number): ConversationMeta {
+  return birthtimeMs > 0 && !isCompressedRollout(filePath) ? { ...meta, birthtimeMs } : meta
+}
+
+/**
+ * Metadata-only pass for one rollout file, in either form. Null on read or decode failure and when
+ * the rollout has no cwd; a one-shot run is marked `headless`.
  *
  * A delegated (subagent) rollout is answered from its `session_meta` head alone, without reading
  * the rest of the file: it is hidden, so nothing past its identity is ever used, and these files
@@ -649,6 +647,8 @@ async function readCodexHead(filePath: string): Promise<string | null> {
  * and every field the hidden path needs is either set by the first `session_meta` line that carries
  * it or only ever switched on — so a positive answer from the head is the full file's answer. A
  * head that does not say "subagent" proves nothing, and the whole file is read.
+ *
+ * `sizeBytes` is the size on disk, which is what the metadata cache compares against.
  */
 export async function extractCodexMeta(filePath: string): Promise<ConversationMeta | null> {
   const sessionId = sessionIdFromPath(filePath)
@@ -657,64 +657,20 @@ export async function extractCodexMeta(filePath: string): Promise<ConversationMe
     try {
       const stats = await stat(filePath)
       const fromHead = extractCodexMetaFromText(head, sessionId, stats.mtimeMs, stats.size)
-      if (fromHead?.codexSubagent) {
-        return stats.birthtimeMs > 0 ? { ...fromHead, birthtimeMs: stats.birthtimeMs } : fromHead
-      }
+      if (fromHead?.codexSubagent) return withBirthtime(fromHead, filePath, stats.birthtimeMs)
     } catch {
       return null
     }
   }
   let text: string
-  let mtime: number
-  let sizeBytes: number
-  let birthtimeMs: number
+  let stats: Awaited<ReturnType<typeof stat>>
   try {
-    const [content, stats] = await Promise.all([readFile(filePath, 'utf8'), stat(filePath)])
-    text = content
-    mtime = stats.mtimeMs
-    sizeBytes = stats.size
-    birthtimeMs = stats.birthtimeMs
+    const [bytes, st] = await Promise.all([readRolloutBytes(filePath), stat(filePath)])
+    text = bytes.toString('utf8')
+    stats = st
   } catch {
     return null
   }
-  const meta = extractCodexMetaFromText(text, sessionId, mtime, sizeBytes)
-  // A filesystem that does not track creation reports 0; absent reads unambiguously as unknown.
-  return meta && birthtimeMs > 0 ? { ...meta, birthtimeMs } : meta
-}
-
-/** Recursively list rollout `*.jsonl` files under the (date-nested) Codex sessions root. */
-export async function listCodexRollouts(root: string): Promise<string[]> {
-  const out: string[] = []
-  async function walk(dir: string): Promise<void> {
-    let entries: import('node:fs').Dirent[]
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      const p = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        await walk(p)
-      } else if (entry.isFile() && entry.name.startsWith('rollout-') && entry.name.endsWith('.jsonl')) {
-        out.push(p)
-      }
-    }
-  }
-  await walk(root)
-  return out
-}
-
-/** Find a rollout file by session id (the trailing UUID in the filename). Null if not found. */
-export async function resolveCodexFile(
-  sessionId: string,
-  root: string = defaultCodexRoot()
-): Promise<string | null> {
-  if (!/^[0-9a-f-]{8,}$/i.test(sessionId)) return null
-  const suffix = `-${sessionId}.jsonl`
-  const files = await listCodexRollouts(root)
-  for (const f of files) {
-    if (f.endsWith(suffix)) return f
-  }
-  return null
+  const meta = extractCodexMetaFromText(text, sessionId, stats.mtimeMs, stats.size)
+  return meta && withBirthtime(meta, filePath, stats.birthtimeMs)
 }

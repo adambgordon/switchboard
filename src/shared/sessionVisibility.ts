@@ -3,6 +3,14 @@ import { sanitizeTabLayout } from './tabWorkspace'
 
 export const EMPTY_SESSION_INDEX: ConversationIndexSnapshot = { groups: [], hiddenSessionIds: [] }
 
+/**
+ * What the list answers when no index could be built: no rows, the ids known to be hidden, and a Codex
+ * gap that is unknown rather than none, so a failed index never forgets the notice's dismissal.
+ */
+export function unavailableSessionIndex(hidden: Iterable<string>): ConversationIndexSnapshot {
+  return { ...EMPTY_SESSION_INDEX, hiddenSessionIds: [...hidden], codexGap: 'unknown' }
+}
+
 /** Delegation is intrinsic to a thread; a later failed read cannot revoke that evidence. */
 export function retainHiddenSessions(
   snapshot: ConversationIndexSnapshot,
@@ -15,7 +23,7 @@ export function retainHiddenSessions(
     if (conversations.length === group.conversations.length) return [group]
     return [{ ...group, conversations, latestMtime: Math.max(...conversations.map((meta) => meta.mtime)) }]
   }).sort((a, b) => b.latestMtime - a.latestMtime)
-  return { groups, hiddenSessionIds: [...hidden].sort() }
+  return { ...snapshot, groups, hiddenSessionIds: [...hidden].sort() }
 }
 
 export function visibleTabLayout(

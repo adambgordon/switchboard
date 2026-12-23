@@ -143,6 +143,16 @@ export const Help = (p: IconProps) =>
     </>,
     p
   )
+// Lucide life-buoy: the Help page.
+export const LifeBuoy = (p: IconProps) =>
+  svg(
+    <>
+      <circle cx="12" cy="12" r="10" />
+      <circle cx="12" cy="12" r="4" />
+      <path d="m4.93 4.93 4.24 4.24M14.83 9.17l4.24-4.24M14.83 14.83l4.24 4.24M9.17 14.83l-4.24 4.24" />
+    </>,
+    p
+  )
 export const Rows = (p: IconProps) =>
   svg(<path d="M4 6h16M4 10h16M4 14h16M4 18h16" />, p)
 export const Palette = (p: IconProps) =>

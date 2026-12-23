@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { createRequire } from 'node:module'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -64,7 +64,9 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
       ['id-d', 'Title D', 0, 'first msg of d']
     ])
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    const threads = readCodexThreads(home)
+    const { threads, read } = readCodexThreads(home)
+    // This schema lacks the columns that say which threads are conversations, so the read is partial.
+    expect(read).toBe(false)
     expect(threads.get('id-a')).toEqual({ title: 'Alpha thread', firstUserMessage: '', archived: false })
     expect(threads.get('id-b')).toEqual({ title: '  ', firstUserMessage: '', archived: false })
     expect(threads.get('id-c')).toEqual({ title: 'Archived one', firstUserMessage: '', archived: true })
@@ -80,19 +82,59 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     makeStateDb(home, 3, [['id-a', 'OLD title', 0]])
     makeStateDb(home, 5, [['id-a', 'NEW title', 0]])
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).get('id-a')?.title).toBe('NEW title')
+    expect(readCodexThreads(home).threads.get('id-a')?.title).toBe('NEW title')
   })
 
-  it('returns an empty map when the home has no state DB', async () => {
+  it('reads a home with no state DB as an empty index', async () => {
     const home = freshHome()
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).size).toBe(0)
+    const { threads, read } = readCodexThreads(home)
+    expect([threads.size, read]).toEqual([0, true])
+    expect(readCodexThreads(path.join(home, 'absent')).read).toBe(true)
   })
 
-  it('returns an empty map (never throws) when the threads table is missing', async () => {
+  it('reports an unread index when the home exists but cannot be listed', async () => {
+    const home = path.join(freshHome(), 'not-a-directory')
+    writeFileSync(home, '')
+    const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
+    expect(readCodexThreads(home).read).toBe(false)
+  })
+
+  it('dates only the threads Codex lists as conversations', async () => {
+    const home = freshHome()
+    const db = new DatabaseSync!(path.join(home, 'state_5.sqlite'))
+    db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, archived INTEGER,
+      updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
+    const ins = db.prepare(`INSERT INTO threads (id, title, first_user_message, archived, updated_at, updated_at_ms,
+      preview, attached_thread_parent_id, source) VALUES (?, '', '', ?, ?, ?, ?, ?, ?)`)
+    ins.run('terminal', 0, 5, 5_123, 'hi', null, 'cli')
+    ins.run('editor', 0, 7, null, 'hi', null, 'vscode')
+    ins.run('delegated', 0, 5, 5_000, 'hi', null, '{"subagent":"review"}')
+    ins.run('one-shot', 0, 5, 5_000, 'hi', null, 'exec')
+    ins.run('attached', 0, 5, 5_000, 'hi', 'terminal', 'cli')
+    ins.run('unstarted', 0, 5, 5_000, '', null, 'cli')
+    ins.run('archived', 1, 5, 5_000, 'hi', null, 'cli')
+    db.close()
+    const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
+    const { threads, read } = readCodexThreads(home)
+    expect(read).toBe(true)
+    const dated = [...threads].map(([id, row]) => [id, row.conversationUpdatedAt])
+    expect(dated).toEqual([
+      ['terminal', 5_123],
+      ['editor', 7_000],
+      ['delegated', undefined],
+      ['one-shot', undefined],
+      ['attached', undefined],
+      ['unstarted', undefined],
+      ['archived', undefined]
+    ])
+  })
+
+  it('reports an unread index (never throws) when the threads table is missing', async () => {
     const home = freshHome()
     makeStateDb(home, 5, [], false)
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).size).toBe(0)
+    const { threads, read } = readCodexThreads(home)
+    expect([threads.size, read]).toEqual([0, false])
   })
 })

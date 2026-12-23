@@ -24,6 +24,7 @@ import {
   IPC,
   type AgentAvailability,
   type AgentKind,
+  type CodexGap,
   type ConversationIndexSnapshot,
   type ConversationMeta,
   type PersistedTabLayout,
@@ -41,7 +42,12 @@ import {
   type WindowInit
 } from '../shared/types'
 import { parseTabDragPayload } from '../shared/tabDrag'
-import { EMPTY_SESSION_INDEX, retainHiddenSessions, visibleTabDrag } from '../shared/sessionVisibility'
+import {
+  EMPTY_SESSION_INDEX,
+  retainHiddenSessions,
+  unavailableSessionIndex,
+  visibleTabDrag
+} from '../shared/sessionVisibility'
 import {
   BoundTabReservations,
   retireInitialTabClaim,
@@ -54,7 +60,8 @@ import { transferPty } from './pty/transfer'
 import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
 import { extractMeta, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
-import { extractCodexMeta, resolveCodexFile } from './sessions/codexParser'
+import { extractCodexMeta } from './sessions/codexParser'
+import { metaAlias, resolveCodexFile } from './sessions/codexRollout'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
 import { TranscriptTailStore } from './sessions/transcriptTail'
@@ -614,7 +621,8 @@ function getMetaStore(): MetaStore {
   metaStore ??= new MetaStore({
     dir: app.getPath('userData'),
     fingerprint: readParserFingerprint(),
-    extract: (agent, file, priority) => getSessionWorker().meta(agent, file, priority)
+    extract: (agent, file, priority) => getSessionWorker().meta(agent, file, priority),
+    alias: metaAlias
   })
   return metaStore
 }
@@ -655,6 +663,11 @@ let lastBroadcastSig: string | null = null
 const LIVE_TICK_MS = 500
 const LIVE_INDEX_WINDOW_MS = 2500
 
+// Dev/QA: SWITCHBOARD_FAKE_CODEX_GAP=<n> reports n unreadable Codex conversations, so the rail's notice
+// can be looked at. Inert unless set to a positive number.
+const fakeCodexGap = Number.parseInt(process.env.SWITCHBOARD_FAKE_CODEX_GAP ?? '', 10)
+const fakeGap: CodexGap | null = fakeCodexGap > 0 ? { missing: fakeCodexGap, partial: 0 } : null
+
 function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) {
     if (!w.isDestroyed()) w.webContents.send(channel, ...args)
@@ -670,12 +683,14 @@ const conversationIndex = new LatestTask(
     store.beginPass()
     const snapshot = await indexConversations(PROJECTS_ROOT, undefined, undefined, {
       resolveRoots,
-      resolveMeta: (agent, file) => store.resolve(agent, file)
+      resolveMeta: (agent, file) => store.resolve(agent, file),
+      previousCodexGap: conversationIndex.peek()?.codexGap ?? null
     })
     // Only a pass that completed may close the launch window and forget unlisted files.
     store.endPass()
     notificationIndexSettled = settleNotificationIndex(freshAtStart, store.pendingCount(), () => void reindexAndBroadcast())
-    return retainHiddenSessions(snapshot, hiddenSessionIds)
+    const visible = retainHiddenSessions(snapshot, hiddenSessionIds)
+    return fakeGap ? { ...visible, codexGap: fakeGap } : visible
   },
   (snapshot) => {
     scheduleRevalidation()
@@ -1076,7 +1091,7 @@ export function registerIpc(): void {
   void listAgents()
 
   // --- conversations (read-only) ---
-  ipcMain.handle(IPC.sessionsList, () => conversationIndex.get().catch(() => ({ ...EMPTY_SESSION_INDEX, hiddenSessionIds: [...hiddenSessionIds] })))
+  ipcMain.handle(IPC.sessionsList, () => conversationIndex.get().catch(() => unavailableSessionIndex(hiddenSessionIds)))
   ipcMain.handle(IPC.sessionsGet, async (_e, sessionId: string, revision: string) => {
     await conversationIndex.get()
     if (isHidden(sessionId)) return null

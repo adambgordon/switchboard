@@ -23,6 +23,11 @@
  * On a very first launch there is nothing to serve, so (2) does not apply: every file is parsed
  * before the first answer, and the first conversation list is complete.
  *
+ * A file can also move to a new path with its content unchanged, as when an agent compresses it. The
+ * `alias` option names the path such a file had before, and an entry for that path with the same mtime
+ * becomes the new path's entry, fresh or stale as it was, and answers by the rules above. Without
+ * that, a move would look like a new file.
+ *
  * Pure Node — no Electron. Persistence is best-effort: a lost or corrupt file only costs a slow
  * launch, never a wrong answer.
  */
@@ -51,6 +56,8 @@ export interface MetaStoreOptions {
   /** Fingerprint of the parsers in this build. Null when unknown: nothing on disk is trusted as fresh. */
   fingerprint: string | null
   extract: PrioritizedExtract
+  /** The other path a session file may have had with the same content, or null when it has none. */
+  alias?: (agent: AgentKind, filePath: string) => string | null
 }
 
 interface Pending {
@@ -118,6 +125,7 @@ export class MetaStore {
   private readonly dir: string | null
   private readonly name: string | null
   private readonly extract: PrioritizedExtract
+  private readonly alias: MetaStoreOptions['alias']
   /** True until the first pass ends: the window in which stale answers are allowed for any file. */
   private launching = true
   /** Whether anything was loaded from disk — without it, a launch has nothing to answer from. */
@@ -132,6 +140,7 @@ export class MetaStore {
     this.dir = opts.dir ? path.join(opts.dir, DIR) : null
     this.name = safeName(opts.fingerprint)
     this.extract = opts.extract
+    this.alias = opts.alias
     this.warm = this.load()
   }
 
@@ -171,7 +180,7 @@ export class MetaStore {
       this.forget(filePath)
       return null
     }
-    const fresh = this.fresh.get(filePath)
+    const fresh = this.fresh.get(filePath) ?? this.adopt(agent, filePath, st)
     if (fresh && matches(fresh, st)) return fresh
 
     const queued = this.pending.get(filePath)
@@ -187,6 +196,35 @@ export class MetaStore {
     return meta
   }
 
+  /**
+   * On a miss, take over the entry of the file's alias when that entry has the file's mtime, with the
+   * size this file has on disk. Returns the entry when it is fresh. The creation time is dropped
+   * because the moved file is a new file.
+   */
+  private adopt(
+    agent: AgentKind,
+    filePath: string,
+    st: { mtimeMs: number; size: number }
+  ): ConversationMeta | undefined {
+    const other = this.alias?.(agent, filePath)
+    if (!other) return undefined
+    const moved = (meta: ConversationMeta | undefined): ConversationMeta | null => {
+      if (!meta || meta.mtime !== st.mtimeMs) return null
+      const { birthtimeMs: _, ...rest } = meta
+      return { ...rest, sizeBytes: st.size }
+    }
+    const fresh = moved(this.fresh.get(other))
+    if (fresh) {
+      this.fresh.set(filePath, fresh)
+      this.dirty = true
+      this.schedule()
+      return fresh
+    }
+    const stale = moved(this.stale.get(other))
+    if (stale) this.stale.set(filePath, stale)
+    return undefined
+  }
+
   /** Files still owed a background re-parse. */
   pendingCount(): number {
     return this.pending.size
@@ -195,9 +233,15 @@ export class MetaStore {
   /**
    * Re-parse every queued file in the background. `onProgress` is called after each one with how
    * many are left. A file parsed meanwhile in the foreground (because it changed) keeps that result.
+   * Files with no answer at all go first, because the list is missing them rather than showing an old
+   * answer, and the newest go first within each kind, because they are the likeliest to be looked at.
    */
   revalidate(onProgress: (remaining: number) => void): void {
-    for (const [filePath, queued] of [...this.pending]) {
+    const answered = (file: string): number => (this.fresh.has(file) || this.stale.has(file) ? 1 : 0)
+    const queue = [...this.pending].sort(
+      ([fileA, a], [fileB, b]) => answered(fileA) - answered(fileB) || b.mtimeMs - a.mtimeMs
+    )
+    for (const [filePath, queued] of queue) {
       void this.extract(queued.agent, filePath, 'background').catch(() => null).then((meta) => {
         if (this.pending.get(filePath) !== queued) return
         this.pending.delete(filePath)

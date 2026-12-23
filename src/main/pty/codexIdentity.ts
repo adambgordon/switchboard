@@ -33,7 +33,7 @@
 
 import { execFile } from 'node:child_process'
 import path from 'node:path'
-import { defaultCodexRoot, sessionIdFromPath } from '../sessions/codexParser'
+import { defaultCodexRoot, sessionIdFromPath } from '../sessions/codexRollout'
 
 /**
  * A live Codex PTY to identify — ANY of them, not only one still waiting to learn its id. Resumed

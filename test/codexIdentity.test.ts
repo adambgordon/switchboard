@@ -438,6 +438,16 @@ describe('resolveBindings — ambiguity and absence bind nothing', () => {
     noBind(procs, [{ ptyId: 'A', shellPid: 100 }], new Set([S1]))
   })
 
+  it('a compressed rollout is never the live one, even when its id is eligible', () => {
+    // Codex opens other threads' compressed rollouts (to restore or fork them), and a live rollout is
+    // always plain, so an open .zst says nothing about which conversation this terminal runs.
+    const procs = parseOf([
+      { pid: 100, command: 'zsh', files: [['0', '/dev/ttys001']] },
+      { pid: 101, command: 'codex', files: [['0', '/dev/ttys001'], ['38', `${rollout(S1)}.zst`]] }
+    ])
+    noBind(procs, [{ ptyId: 'A', shellPid: 100 }], new Set([S1]))
+  })
+
   it('a rollout-shaped name with no trailing UUID is not a rollout', () => {
     const procs = parseOf([
       { pid: 100, command: 'zsh', files: [['0', '/dev/ttys001']] },

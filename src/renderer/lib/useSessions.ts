@@ -16,5 +16,5 @@ export function useSessions() {
 
   const hiddenKey = JSON.stringify(snapshot.hiddenSessionIds)
   const hiddenSessionIds = useMemo<ReadonlySet<string>>(() => new Set(JSON.parse(hiddenKey)), [hiddenKey])
-  return { groups: snapshot.groups, hiddenSessionIds, loading }
+  return { groups: snapshot.groups, hiddenSessionIds, codexGap: snapshot.codexGap ?? null, loading }
 }

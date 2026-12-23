@@ -1,11 +1,23 @@
-import { access, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { zstdCompressSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { existenceProbe, indexConversations } from '../src/main/sessions/indexer'
+import { codexCoverageGap, existenceProbe, indexConversations } from '../src/main/sessions/indexer'
+import type { CodexThreadRow } from '../src/main/sessions/codexThreadsDb'
+import type { ConversationMeta } from '../src/shared/types'
+import { createRequire } from 'node:module'
 import { nodeRootFs, ProjectRoots } from '../src/main/sessions/projectRoot'
-import { listCodexRollouts } from '../src/main/sessions/codexParser'
+import { listCodexRollouts } from '../src/main/sessions/codexRollout'
+
+// node:sqlite is a recent built-in, so the suite that needs it is skipped where it is absent.
+let DatabaseSync: typeof import('node:sqlite').DatabaseSync | undefined
+try {
+  DatabaseSync = createRequire(import.meta.url)('node:sqlite').DatabaseSync
+} catch {
+  DatabaseSync = undefined
+}
 
 /** Base for test temp dirs. */
 const TMP_BASE = tmpdir()
@@ -99,6 +111,15 @@ async function writeCodexRollout(
   const seconds = mtimeMs / 1000
   await utimes(file, seconds, seconds)
   return id
+}
+
+/** Compress a rollout written by {@link writeCodexRollout} the way Codex does, keeping its mtime. */
+async function compressCodexRollout(root: string, id: string, keepPlain: boolean): Promise<void> {
+  const plain = path.join(root, '2026', '07', '27', `rollout-2026-07-27T12-00-00-${id}.jsonl`)
+  const { mtime } = await stat(plain)
+  await writeFile(`${plain}.zst`, zstdCompressSync(await readFile(plain)))
+  await utimes(`${plain}.zst`, mtime, mtime)
+  if (!keepPlain) await unlink(plain)
 }
 
 const CWD_A = '/home/user/project-one'
@@ -338,6 +359,24 @@ describe('indexConversations Codex subagent filtering', () => {
     }
   })
 
+  it('leaves a one-shot rollout out of the list without hiding it, even a delegated one', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-headless-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const parent = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await writeCodexRollout(codexRoot, CWD_A, 'user', 2_000_000_000_000, { originator: 'codex_exec' })
+      await writeCodexRollout(codexRoot, CWD_B, 'subagent', 3_000_000_000_000, { originator: 'codex_exec' })
+      const cache = new Map()
+      const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot, cache)
+      expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([parent])
+      expect(snapshot.hiddenSessionIds).toEqual([])
+      // Classified once: the cache holds an answer for every rollout, so none is parsed again.
+      expect(cache.size).toBe(3)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps the parent conversation and drops its subagent thread', async () => {
     const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-subagent-test-'))
     const codexRoot = path.join(root, 'sessions')
@@ -349,6 +388,145 @@ describe('indexConversations Codex subagent filtering', () => {
 
       expect(groups).toHaveLength(1)
       expect(groups[0].conversations.map((conversation) => conversation.sessionId)).toEqual([parent])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('indexConversations compressed Codex rollouts', () => {
+  it('indexes a compressed rollout under its id, and one present in both forms as a single row', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-zst-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const plain = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      const compressed = await writeCodexRollout(codexRoot, CWD_A, 'user', 2_000_000_000_000)
+      await compressCodexRollout(codexRoot, compressed, false)
+      const paired = await writeCodexRollout(codexRoot, CWD_B, 'user', 3_000_000_000_000)
+      await compressCodexRollout(codexRoot, paired, true)
+      const { groups } = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(groups.map((g) => [g.cwd, g.conversations.map((c) => c.sessionId)])).toEqual([
+        [CWD_B, [paired]],
+        [CWD_A, [compressed, plain]]
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('codexCoverageGap', () => {
+  const NOW = 1_800_000_000_000
+  const MINUTE = 60_000
+  const row = (conversationUpdatedAt?: number): CodexThreadRow => ({ title: '', firstUserMessage: '', archived: false, conversationUpdatedAt })
+
+  it('counts conversations with no rollout once they are past the grace period, and partial histories', () => {
+    const threads = new Map([
+      ['missing', row(NOW - 6 * MINUTE)],
+      ['starting', row(NOW - 4 * MINUTE)],
+      ['found', row(NOW - 60 * MINUTE)],
+      ['not-a-conversation', row()]
+    ])
+    const shown = [
+      { sessionId: 'found' },
+      { sessionId: 'partial', codexHistoryBase: true },
+      { sessionId: 'partial-2', codexHistoryBase: true }
+    ] as ConversationMeta[]
+    expect(codexCoverageGap(threads, new Set(['found', 'partial', 'partial-2']), shown, NOW)).toEqual({
+      missing: 1,
+      partial: 2
+    })
+  })
+
+  it('is null when every conversation Codex lists has a rollout', () => {
+    const threads = new Map([['a', row(NOW - 60 * MINUTE)], ['b', row(NOW - 60 * MINUTE)]])
+    expect(codexCoverageGap(threads, new Set(['a', 'b', 'c']), [], NOW)).toBeNull()
+  })
+})
+
+describe.skipIf(!DatabaseSync)('indexConversations Codex coverage', () => {
+  it('reports a conversation Codex lists that has no rollout, and finds compressed ones', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-coverage-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const compressed = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await compressCodexRollout(codexRoot, compressed, false)
+      const db = new DatabaseSync!(path.join(root, 'state_5.sqlite'))
+      db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, archived INTEGER,
+        updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
+      const ins = db.prepare(`INSERT INTO threads VALUES (?, '', '', 0, 1000000000, NULL, 'hi', NULL, 'cli')`)
+      ins.run(compressed)
+      const missing = randomUUID()
+      ins.run(missing)
+      db.close()
+      const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([compressed])
+      expect(snapshot.codexGap).toEqual({ missing: 1, partial: 0 })
+      // A readable index decides on its own, whatever the last pass said.
+      const again = await indexConversations(path.join(root, 'no-claude'), codexRoot, undefined, {
+        previousCodexGap: { missing: 9, partial: 9 }
+      })
+      expect(again.codexGap).toEqual({ missing: 1, partial: 0 })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('counts a fork whose history is all in its base as partial, though it has no messages to show', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-fork-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const shown = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      const fork = randomUUID()
+      const dir = path.join(codexRoot, '2026', '07', '27')
+      const meta = { id: fork, session_id: fork, cwd: CWD_A, originator: 'codex-tui', source: 'cli', history_base: { thread_id: shown } }
+      await writeFile(
+        path.join(dir, `rollout-2026-07-27T13-00-00-${fork}.jsonl`),
+        jsonl([{ timestamp: '2026-07-27T13:00:00.000Z', type: 'session_meta', payload: meta }]),
+        'utf8'
+      )
+      // An archived fork is not a conversation Codex lists.
+      const archived = randomUUID()
+      await writeFile(
+        path.join(dir, `rollout-2026-07-27T15-00-00-${archived}.jsonl`),
+        jsonl([{ timestamp: '2026-07-27T15:00:00.000Z', type: 'session_meta', payload: { ...meta, id: archived, session_id: archived } }]),
+        'utf8'
+      )
+      // An empty rollout with nothing in another rollout is just empty, not partial.
+      const empty = randomUUID()
+      await writeFile(
+        path.join(dir, `rollout-2026-07-27T14-00-00-${empty}.jsonl`),
+        jsonl([{ timestamp: '2026-07-27T14:00:00.000Z', type: 'session_meta', payload: { ...meta, id: empty, session_id: empty, history_base: undefined } }]),
+        'utf8'
+      )
+      const db = new DatabaseSync!(path.join(root, 'state_5.sqlite'))
+      db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, archived INTEGER,
+        updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
+      const ins = db.prepare(`INSERT INTO threads VALUES (?, '', '', 0, 1000000000, NULL, 'hi', NULL, 'cli')`)
+      ins.run(shown)
+      ins.run(fork)
+      db.prepare(`INSERT INTO threads VALUES (?, '', '', 1, 1000000000, NULL, 'hi', NULL, 'cli')`).run(archived)
+      db.close()
+      const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([shown])
+      expect(snapshot.codexGap).toEqual({ missing: 0, partial: 1 })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it("repeats the last pass's gap when Codex's index cannot be read", async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-unread-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await writeFile(path.join(root, 'state_5.sqlite'), 'not a database')
+      const previous = { missing: 4, partial: 1 }
+      const kept = await indexConversations(path.join(root, 'no-claude'), codexRoot, undefined, { previousCodexGap: previous })
+      expect(kept.codexGap).toEqual(previous)
+      // With no earlier answer the gap is unknown, never a false "none".
+      const unknown = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(unknown.codexGap).toBe('unknown')
     } finally {
       await rm(root, { recursive: true, force: true })
     }
