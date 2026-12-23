@@ -27,6 +27,7 @@ import {
   type CodexGap,
   type ConversationIndexSnapshot,
   type ConversationMeta,
+  type IndexProgress,
   type PersistedTabLayout,
   type PtyBindKind,
   type PtySnapshot,
@@ -63,6 +64,7 @@ import { extractMeta, readLatestPermissionMode, resumePermissionMode } from './s
 import { extractCodexMeta } from './sessions/codexParser'
 import { metaAlias, resolveCodexFile } from './sessions/codexRollout'
 import { MetaStore } from './sessions/metaStore'
+import { IndexProgressTracker, passProgress, simulateIndexProgress } from './sessions/indexProgress'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
 import { TranscriptTailStore } from './sessions/transcriptTail'
 import { readParserFingerprint, spawnSessionWorker } from './sessionWorkerHost'
@@ -674,20 +676,41 @@ function broadcast(channel: string, ...args: unknown[]): void {
   }
 }
 
+// Dev/QA: SWITCHBOARD_FAKE_INDEX_PROGRESS=cold|refill repeats a simulated index run of that phase, so the
+// rail's progress bar can be looked at, and silences the real runs. Inert unless set to one of those.
+const fakeIndexPhaseEnv = process.env.SWITCHBOARD_FAKE_INDEX_PROGRESS
+const fakeIndexPhase = fakeIndexPhaseEnv === 'cold' || fakeIndexPhaseEnv === 'refill' ? fakeIndexPhaseEnv : null
+const sendIndexProgress = (progress: IndexProgress | null): void => broadcast(IPC.indexProgressChanged, progress)
+const indexProgress = new IndexProgressTracker((progress) => {
+  if (!fakeIndexPhase) sendIndexProgress(progress)
+})
+const fakeIndexProgress = fakeIndexPhase ? new IndexProgressTracker(sendIndexProgress) : null
+let stopFakeIndexProgress: (() => void) | null = null
+
 const conversationIndex = new LatestTask(
   async () => {
     const resolveRoots = (cwds: readonly string[], missing: ReadonlySet<string>) =>
       getProjectRoots().resolveAll(cwds, missing)
     const store = getMetaStore()
     const freshAtStart = store.pendingCount() === 0
+    const progress = passProgress(indexProgress, store.isCold())
     store.beginPass()
-    const snapshot = await indexConversations(PROJECTS_ROOT, undefined, undefined, {
-      resolveRoots,
-      resolveMeta: (agent, file) => store.resolve(agent, file),
-      previousCodexGap: conversationIndex.peek()?.codexGap ?? null
-    })
+    let snapshot: ConversationIndexSnapshot
+    try {
+      snapshot = await indexConversations(PROJECTS_ROOT, undefined, undefined, {
+        resolveRoots,
+        resolveMeta: (agent, file) => progress.track(store.resolve(agent, file)),
+        previousCodexGap: conversationIndex.peek()?.codexGap ?? null,
+        onListed: progress.onListed
+      })
+    } catch (err) {
+      // A later pass would still be cold and start a run of its own, but none may come.
+      indexProgress.finish('cold')
+      throw err
+    }
     // Only a pass that completed may close the launch window and forget unlisted files.
     store.endPass()
+    progress.end(store.pendingCount())
     notificationIndexSettled = settleNotificationIndex(freshAtStart, store.pendingCount(), () => void reindexAndBroadcast())
     const visible = retainHiddenSessions(snapshot, hiddenSessionIds)
     return fakeGap ? { ...visible, codexGap: fakeGap } : visible
@@ -751,6 +774,9 @@ const conversationIndex = new LatestTask(
       lastBroadcastSig = sig
       broadcast(IPC.sessionsChanged, snapshot)
     }
+    // After the list is sent, so every window has its first list when the bar leaves: parsing ends
+    // before the snapshot is built, and the bar holds full until then.
+    indexProgress.finish('cold')
   }
 )
 
@@ -772,8 +798,11 @@ function scheduleRevalidation(): void {
   setTimeout(() => {
     const store = getMetaStore()
     if (store.pendingCount() === 0) return
+    indexProgress.start('refill', store.pendingCount())
     store.revalidate((remaining) => {
+      indexProgress.setRemaining(remaining)
       if (remaining === 0) {
+        indexProgress.finish('refill')
         if (revalidateReindex) clearTimeout(revalidateReindex)
         revalidateReindex = null
         void reindexAndBroadcast()
@@ -1092,6 +1121,8 @@ export function registerIpc(): void {
 
   // --- conversations (read-only) ---
   ipcMain.handle(IPC.sessionsList, () => conversationIndex.get().catch(() => unavailableSessionIndex(hiddenSessionIds)))
+  ipcMain.handle(IPC.indexProgressGet, () => (fakeIndexProgress ?? indexProgress).current())
+  if (fakeIndexProgress && fakeIndexPhase) stopFakeIndexProgress = simulateIndexProgress(fakeIndexProgress, fakeIndexPhase)
   ipcMain.handle(IPC.sessionsGet, async (_e, sessionId: string, revision: string) => {
     await conversationIndex.get()
     if (isHidden(sessionId)) return null
@@ -1534,6 +1565,8 @@ export function disposeIpc(): void {
   }
   watcher?.stop()
   watcher = null
+  stopFakeIndexProgress?.()
+  stopFakeIndexProgress = null
   sessionWorker?.close()
   for (const pending of pendingSnapshots.values()) {
     clearTimeout(pending.timer)
