@@ -553,7 +553,8 @@ describe('MetaStore — remembered classifications', () => {
     const s = store('fp1', classify)
     await pass(s, [headless, failed])
     await pass(s, [headless, failed])
-    expect(rec.calls.map((c) => c.file)).toEqual(['h.jsonl', 'n.jsonl', 'n.jsonl'])
+    // A pass resolves its files concurrently, so only the counts are fixed, not the order.
+    expect(rec.calls.map((c) => c.file).sort()).toEqual(['h.jsonl', 'n.jsonl', 'n.jsonl'])
   })
 })
 
