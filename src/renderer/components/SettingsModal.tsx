@@ -762,15 +762,14 @@ export default function SettingsModal({
                   <div className="sb-faq-q">Ask an agent</div>
                   <div className="sb-faq-a">
                     Switchboard&apos;s code and docs are public, so Claude Code or Codex can answer questions
-                    about it. Start a conversation (<strong>⌘N</strong>), ask about Switchboard, and point the
-                    agent at <code>{REPO_URL}</code>. Select and paste any message Switchboard shows into
-                    the conversation.
+                    about it. Ask any question about Switchboard and point the agent at{' '}
+                    <code>{REPO_URL}</code>.
                   </div>
                 </div>
                 <div className="sb-faq-item">
                   <div className="sb-faq-q">Report an issue</div>
                   <div className="sb-faq-a">
-                    Found a bug, or want something to work differently? Open an issue on GitHub.
+                    Found a bug, or want something to work differently?
                   </div>
                   <button
                     type="button"

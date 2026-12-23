@@ -34,6 +34,8 @@ interface Props {
   loading: boolean
   /** Codex conversations that could not be read, announced above the rows when there are any. */
   codexGap?: CodexGap | null
+  /** Opens Preferences on its Help page, from the notice about unreadable Codex conversations. */
+  onOpenHelp?: () => void
   /** Conversations another window holds tabs for — those rows say so in their hover, since clicking
    *  one raises that window instead of opening here. */
   openElsewhere: Set<string>
@@ -219,6 +221,7 @@ export default function Sidebar({
   onSetAllCollapsed,
   loading,
   codexGap = null,
+  onOpenHelp,
   openElsewhere,
   selectedSessionId,
   picked,
@@ -627,7 +630,7 @@ export default function Sidebar({
         data-block={mode === 'folders' ? FOLDERS_BLOCK : undefined}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       >
-        {!loading && <CodexGapNotice gap={codexGap} />}
+        {!loading && <CodexGapNotice gap={codexGap} onOpenHelp={onOpenHelp} />}
         {loading ? (
           <div className="sb-rail-empty">
             <div className="sb-rail-empty-mark" />

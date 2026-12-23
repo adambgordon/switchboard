@@ -2717,6 +2717,7 @@ export default function App() {
             onSetAllCollapsed={setAllCollapsed}
             loading={loading}
             codexGap={codexGap}
+            onOpenHelp={() => setSettingsPage('help')}
             selectedSessionId={selectedId}
             picked={railPicks.ids}
             onPick={pickRow}

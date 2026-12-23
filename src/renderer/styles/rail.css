@@ -250,16 +250,22 @@
   line-height: 1.45;
 }
 /* A report above the rows of conversations the rail cannot show: a summary line, then a smaller detail
-   line. Neutral ink, because it reports rather than warns, and inset to line up with the rows' text.
-   Only the text is selectable, as Preferences is (the global body sets user-select:none), so selecting
-   it all and copying gives just the two lines. The dismiss button sits beside the text, outside it. */
+   line, in a hairline box with a row's radius. Neutral ink and no fill, because it reports rather than
+   warns. The box spans a row's width, and its padding plus border equals a row's horizontal padding, so
+   the text lines up with the rows' text. The title line takes the rail's resting ink and the detail the
+   metadata gray, a step below it. Only the text is selectable, as Preferences is (the global body sets
+   user-select:none), so selecting it all and copying gives just the two lines. The Help and dismiss
+   buttons sit beside the text, outside it. */
 .sb-rail-notice {
   display: flex;
   align-items: flex-start;
-  gap: 6px;
-  padding: 0 calc(var(--rail-text-inset) - var(--rail-inset) - var(--bar-thin)) 2px;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 7px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-md);
   font-size: var(--text-xs);
-  color: var(--ink-faint);
+  color: var(--ink-rest);
   line-height: 1.45;
 }
 .sb-rail-notice-text {
@@ -270,20 +276,30 @@
 }
 .sb-rail-notice-detail {
   font-size: var(--text-2xs);
-  color: var(--ink-ghost);
+  color: var(--ink-faint);
   overflow-wrap: anywhere;
 }
-.sb-rail-notice-close {
-  display: inline-flex;
+.sb-rail-notice-actions {
+  display: flex;
   flex: none;
-  margin-top: 3px;
+  align-items: center;
+  gap: 8px;
+  height: calc(var(--text-xs) * 1.45);
+}
+.sb-rail-notice-help,
+.sb-rail-notice-close {
   padding: 0;
   background: none;
   border: none;
   cursor: pointer;
+  font: inherit;
   color: var(--ink-faint);
   transition: color var(--dur-fast) var(--ease);
 }
+.sb-rail-notice-close {
+  display: inline-flex;
+}
+.sb-rail-notice-help:hover,
 .sb-rail-notice-close:hover {
   color: var(--ink);
 }

@@ -31,31 +31,31 @@ describe('codexGapMessage', () => {
   it('says the conversations have no rollout file when none is partial', () => {
     expect(codexGapMessage({ missing: 3, partial: 0 })).toEqual([
       "3 Codex conversations couldn't be read",
-      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found no readable rollout file for them in ~/.codex/sessions. Source: github.com/adambgordon/switchboard"
+      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found no readable rollout file for them in ~/.codex/sessions."
     ])
   })
 
   it('says only part of the history was found when every one is partial', () => {
     expect(codexGapMessage({ missing: 0, partial: 2 })).toEqual([
       "2 Codex conversations couldn't be read",
-      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found only part of their history in ~/.codex/sessions (history_base). Source: github.com/adambgordon/switchboard"
+      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found only part of their history in ~/.codex/sessions (history_base)."
     ])
   })
 
   it('gives both counts when some are missing and some partial', () => {
     expect(codexGapMessage({ missing: 2, partial: 1 })).toEqual([
       "3 Codex conversations couldn't be read",
-      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found no readable rollout file in ~/.codex/sessions for 2 of them, or found only part of the history (history_base) for 1. Source: github.com/adambgordon/switchboard"
+      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found no readable rollout file in ~/.codex/sessions for 2 of them, or found only part of the history (history_base) for 1."
     ])
   })
 
   it('speaks of one conversation in the singular', () => {
     expect(codexGapMessage({ missing: 1, partial: 0 })).toEqual([
       "1 Codex conversation couldn't be read",
-      "Codex's index (~/.codex/state_*.sqlite) lists it, but Switchboard found no readable rollout file for it in ~/.codex/sessions. Source: github.com/adambgordon/switchboard"
+      "Codex's index (~/.codex/state_*.sqlite) lists it, but Switchboard found no readable rollout file for it in ~/.codex/sessions."
     ])
     expect(codexGapMessage({ missing: 0, partial: 1 })[1]).toBe(
-      "Codex's index (~/.codex/state_*.sqlite) lists it, but Switchboard found only part of its history in ~/.codex/sessions (history_base). Source: github.com/adambgordon/switchboard"
+      "Codex's index (~/.codex/state_*.sqlite) lists it, but Switchboard found only part of its history in ~/.codex/sessions (history_base)."
     )
   })
 })

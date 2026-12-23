@@ -28,13 +28,10 @@ export function codexGapNotice(
   return { show: dismissedAt === null || count > dismissedAt, dismissedAt }
 }
 
-const SOURCE = 'Source: github.com/adambgordon/switchboard'
-
 /**
- * The notice's two lines. The first says what happened. The second says what was compared and where
- * Switchboard's source is, so the text alone, selected and pasted into an agent's conversation, is
- * enough for the agent to look into it. Plain sentences only, because the copied text is all an agent
- * sees.
+ * The notice's two lines. The first says what happened. The second says what was compared, so the
+ * text alone, selected and pasted into an agent's conversation, is enough for the agent to look into
+ * it. Plain sentences only, because the copied text is all an agent sees.
  */
 export function codexGapMessage(gap: CodexGap): [string, string] {
   const count = gap.missing + gap.partial
@@ -48,5 +45,5 @@ export function codexGapMessage(gap: CodexGap): [string, string] {
         ? `${lists} only part of ${one ? 'its' : 'their'} history in ~/.codex/sessions (history_base).`
         : `${lists} no readable rollout file in ~/.codex/sessions for ${gap.missing} of them, or found ` +
           `only part of the history (history_base) for ${gap.partial}.`
-  return [summary, `${detail} ${SOURCE}`]
+  return [summary, detail]
 }
