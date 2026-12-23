@@ -61,7 +61,7 @@ import { indexConversations } from './sessions/indexer'
 import { ProjectRoots } from './sessions/projectRoot'
 import { extractMeta, readLatestPermissionMode, resumePermissionMode } from './sessions/parser'
 import { extractCodexMeta } from './sessions/codexParser'
-import { resolveCodexFile, rolloutSiblingPath } from './sessions/codexRollout'
+import { metaAlias, resolveCodexFile } from './sessions/codexRollout'
 import { MetaStore } from './sessions/metaStore'
 import { SessionWorkerClient } from './sessions/sessionWorkerClient'
 import { TranscriptTailStore } from './sessions/transcriptTail'
@@ -622,7 +622,7 @@ function getMetaStore(): MetaStore {
     dir: app.getPath('userData'),
     fingerprint: readParserFingerprint(),
     extract: (agent, file, priority) => getSessionWorker().meta(agent, file, priority),
-    alias: (agent, file) => (agent === 'codex' ? rolloutSiblingPath(file) : null)
+    alias: metaAlias
   })
   return metaStore
 }

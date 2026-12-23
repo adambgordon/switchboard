@@ -571,4 +571,21 @@ describe('MetaStore — background order', () => {
     await settle()
     expect(rec.calls.map((call) => call.file)).toEqual(['e.jsonl', 'c.jsonl', 'a.jsonl', 'd.jsonl', 'b.jsonl'])
   })
+
+  it("counts a changed file answered from this build's outdated entry as answered", async () => {
+    const changed = writeSession('f.jsonl', 'F')
+    const first = store('fp1')
+    await pass(first, [changed])
+    first.flush()
+    const fresh = writeSession('g.jsonl', 'G')
+    writeFileSync(changed, 'F2')
+    clock += 10
+    utimesSync(changed, clock, clock)
+    const rec = recordingExtract()
+    const s = store('fp1', rec.extract)
+    expect(await pass(s, [changed, fresh])).toEqual(['F', null])
+    s.revalidate(() => {})
+    await settle()
+    expect(rec.calls.map((call) => call.file)).toEqual(['g.jsonl', 'f.jsonl'])
+  })
 })

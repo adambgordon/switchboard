@@ -1,22 +1,24 @@
 import type { CodexGap } from '@shared/types'
-import { codexGapMessage } from '../lib/codexGapNotice'
+import { codexGapCount, codexGapMessage } from '../lib/codexGapNotice'
 import { useCodexGapNotice } from '../lib/useCodexGapNotice'
 import { Close } from './icons'
 
 /**
  * A two-line report above the rail's rows of Codex conversations Switchboard could not read. Its text
  * is selectable and says enough to paste into an agent's conversation. The Help and dismiss buttons
- * sit outside the selectable text, so selecting all of it copies only the two lines. Mount it only once
- * the index has run, because a count of 0 forgets the dismissal.
+ * sit outside the selectable text, so selecting all of it copies only the two lines. Until `indexed`
+ * it shows nothing and keeps the dismissal (see codexGapCount).
  */
 export default function CodexGapNotice({
   gap,
+  indexed,
   onOpenHelp
 }: {
   gap: CodexGap | 'unknown' | null
+  indexed: boolean
   onOpenHelp?: () => void
 }) {
-  const notice = useCodexGapNotice(gap === 'unknown' ? null : gap ? gap.missing + gap.partial : 0)
+  const notice = useCodexGapNotice(codexGapCount(gap, indexed))
   if (!gap || gap === 'unknown' || !notice.show) return null
   const [summary, detail] = codexGapMessage(gap)
   return (

@@ -197,17 +197,17 @@ const CODEX_COVERAGE_GRACE_MS = 5 * 60_000
 
 /**
  * The Codex conversations Switchboard cannot read in full: threads Codex lists as conversations that
- * have no rollout among `listed` (past the grace period), plus shown conversations whose history
+ * have no rollout among `listed` (past the grace period), plus conversations in `metas` whose history
  * starts in another rollout. A gap means Codex stores conversations in a way this reader does not
  * follow. Null when there is none.
  */
 export function codexCoverageGap(
   threads: ReadonlyMap<string, CodexThreadRow>,
   listed: ReadonlySet<string>,
-  shown: readonly ConversationMeta[],
+  metas: readonly ConversationMeta[],
   now: number
 ): CodexGap | null {
-  const partial = shown.filter((meta) => meta.codexHistoryBase).length
+  const partial = metas.filter((meta) => meta.codexHistoryBase).length
   let missing = 0
   for (const [id, row] of threads) {
     const updatedAt = row.conversationUpdatedAt
@@ -246,15 +246,20 @@ async function indexCodexMetas(
 
   const out: ConversationMeta[] = []
   const hiddenSessionIds: string[] = []
+  // A fork whose history is all in its base has no messages of its own here, though Codex lists it.
+  const unshownPartial: ConversationMeta[] = []
   for (const meta of metas) {
     if (!meta || meta.headless) continue
     if (meta.codexSubagent) {
       hiddenSessionIds.push(meta.sessionId)
       continue
     }
-    if (meta.messageCount === 0) continue
     const row = threads.get(meta.sessionId)
     if (row?.archived) continue
+    if (meta.messageCount === 0) {
+      if (meta.codexHistoryBase) unshownPartial.push(meta)
+      continue
+    }
     const title = resolveCodexTitle({
       rolloutTitle: meta.title,
       dbTitle: row?.title ?? null,
@@ -267,7 +272,9 @@ async function indexCodexMetas(
   // An index that could not be read says nothing about which conversations are missing, so the last
   // answer stands, or "unknown" when there is none, rather than a false "none", which would also
   // forget the notice's dismissal.
-  const gap = read ? codexCoverageGap(threads, listed, out, Date.now()) : previousGap ?? 'unknown'
+  const gap = read
+    ? codexCoverageGap(threads, listed, [...out, ...unshownPartial], Date.now())
+    : previousGap ?? 'unknown'
   return { metas: out, hiddenSessionIds, gap }
 }
 

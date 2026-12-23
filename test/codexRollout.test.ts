@@ -3,10 +3,13 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { ReadStream } from 'node:fs'
 import {
+  codexWatchGlobs,
   decompressRollout,
   listCodexRollouts,
+  metaAlias,
   pickRolloutNames,
   readRolloutBytes,
   readRolloutChunks,
@@ -48,6 +51,20 @@ describe('rolloutSiblingPath', () => {
     expect(rolloutSiblingPath(`/s/${name(A, '.jsonl.zst')}`)).toBe(`/s/${name(A, '.jsonl')}`)
     expect(rolloutSiblingPath(`/s/${A}.jsonl`)).toBeNull()
   })
+
+  it('is the cached-metadata alias for a Codex rollout, and a Claude transcript has none', () => {
+    expect(metaAlias('codex', `/s/${name(A, '.jsonl.zst')}`)).toBe(`/s/${name(A, '.jsonl')}`)
+    expect(metaAlias('claude', `/s/${name(A, '.jsonl')}`)).toBeNull()
+  })
+})
+
+describe('codexWatchGlobs', () => {
+  it('watches both forms under the root it is given', () => {
+    expect(codexWatchGlobs('/elsewhere/sessions')).toEqual([
+      path.join('/elsewhere/sessions', '**', '*.jsonl'),
+      path.join('/elsewhere/sessions', '**', 'rollout-*.jsonl.zst')
+    ])
+  })
 })
 
 describe('pickRolloutNames', () => {
@@ -58,6 +75,8 @@ describe('pickRolloutNames', () => {
       'rollout-compress-locked-x1y2z3.tmp',
       '.rollout-materialize-x1y2z3',
       'notes.txt',
+      `backup-${A}.jsonl`,
+      `backup-${B}.jsonl.zst`,
       name(C, '.jsonl.zst'),
       name(A, '.jsonl')
     ]
@@ -115,6 +134,11 @@ describe('decompressRollout', () => {
     expect(() => decompressRollout(zstdCompressSync(text), short)).toThrow(/expected 1000/)
   })
 
+  it('rejects a frame that declares no content size, since there is nothing to check its length against', () => {
+    const sizeless = Buffer.from('28b52ffd0000020000000000000000001100007b7d', 'hex')
+    expect(() => decompressRollout(sizeless)).toThrow(/declares no content size/)
+  })
+
   it('rejects bytes that are not a zstd frame', () => {
     expect(() => decompressRollout(Buffer.from('{"type":"session_meta"}\n'))).toThrow(/not a zstd frame/)
   })
@@ -139,12 +163,24 @@ describe('readRolloutChunks', () => {
     await writeFile(file, full.subarray(0, full.length >> 1))
     await expect(readRolloutBytes(file)).rejects.toThrow()
 
+    const destroyed = vi.spyOn(ReadStream.prototype, 'destroy')
     let first: Buffer | null = null
-    for await (const chunk of readRolloutChunks(file)) {
-      first = chunk
-      break
+    try {
+      for await (const chunk of readRolloutChunks(file)) {
+        first = chunk
+        break
+      }
+      // Stopping early closes the file, or every head read would leak a descriptor.
+      expect(destroyed).toHaveBeenCalled()
+    } finally {
+      destroyed.mockRestore()
     }
     expect(first?.subarray(0, head.length).toString('utf8')).toBe(head)
+  })
+
+  it('rejects, rather than throwing out of band, when a compressed rollout is gone', async () => {
+    const chunks = readRolloutChunks(path.join(dir, `missing-${A}.jsonl.zst`))
+    await expect(chunks.next()).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('yields a plain rollout in order', async () => {

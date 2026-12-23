@@ -90,6 +90,14 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
     const { threads, read } = readCodexThreads(home)
     expect([threads.size, read]).toEqual([0, true])
+    expect(readCodexThreads(path.join(home, 'absent')).read).toBe(true)
+  })
+
+  it('reports an unread index when the home exists but cannot be listed', async () => {
+    const home = path.join(freshHome(), 'not-a-directory')
+    writeFileSync(home, '')
+    const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
+    expect(readCodexThreads(home).read).toBe(false)
   })
 
   it('dates only the threads Codex lists as conversations', async () => {

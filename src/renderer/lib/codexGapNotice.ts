@@ -31,6 +31,15 @@ export function codexGapNotice(
 }
 
 /**
+ * The count the notice decides on. Null, which keeps the dismissal, until the index has run, because
+ * an empty snapshot before then would read as no gap, and while Codex's index can't be read.
+ */
+export function codexGapCount(gap: CodexGap | 'unknown' | null, indexed: boolean): number | null {
+  if (!indexed || gap === 'unknown') return null
+  return gap ? gap.missing + gap.partial : 0
+}
+
+/**
  * The notice's two lines. The first says what happened. The second says what was compared, so the
  * text alone, selected and pasted into an agent's conversation, is enough for the agent to look into
  * it. Plain sentences only, because the copied text is all an agent sees.

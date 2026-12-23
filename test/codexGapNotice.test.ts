@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { codexGapMessage, codexGapNotice, parseDismissedAt } from '../src/renderer/lib/codexGapNotice'
+import { codexGapCount, codexGapMessage, codexGapNotice, parseDismissedAt } from '../src/renderer/lib/codexGapNotice'
 
 describe('codexGapNotice', () => {
   it('shows a gap nobody has dismissed', () => {
@@ -22,6 +22,19 @@ describe('codexGapNotice', () => {
   it('shows nothing and keeps the dismissal while the count is unknown', () => {
     expect(codexGapNotice(null, 3)).toEqual({ show: false, dismissedAt: 3 })
     expect(codexGapNotice(null, null)).toEqual({ show: false, dismissedAt: null })
+  })
+})
+
+describe('codexGapCount', () => {
+  it('has no count until the index has run, or while the index is unknown', () => {
+    expect(codexGapCount(null, false)).toBeNull()
+    expect(codexGapCount({ missing: 2, partial: 1 }, false)).toBeNull()
+    expect(codexGapCount('unknown', true)).toBeNull()
+  })
+
+  it('counts every unreadable conversation once indexed, and none as 0', () => {
+    expect(codexGapCount({ missing: 2, partial: 1 }, true)).toBe(3)
+    expect(codexGapCount(null, true)).toBe(0)
   })
 })
 

@@ -630,7 +630,7 @@ export default function Sidebar({
         data-block={mode === 'folders' ? FOLDERS_BLOCK : undefined}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       >
-        {!loading && <CodexGapNotice gap={codexGap} onOpenHelp={onOpenHelp} />}
+        <CodexGapNotice gap={codexGap} indexed={!loading} onOpenHelp={onOpenHelp} />
         {loading ? (
           <div className="sb-rail-empty">
             <div className="sb-rail-empty-mark" />

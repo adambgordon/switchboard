@@ -26,14 +26,18 @@ export function defaultCodexHome(): string {
   return path.join(homedir(), '.codex')
 }
 
-/** Newest `state_<N>.sqlite` under `home` (highest N), or null when none / unreadable. */
+/**
+ * Newest `state_<N>.sqlite` under `home` (highest N), or null when there is none. Throws when `home`
+ * exists but can't be listed, because that says nothing about whether a DB is there.
+ */
 function newestStateDb(home: string): string | null {
   let best: { n: number; file: string } | null = null
   let entries: string[]
   try {
     entries = readdirSync(home)
-  } catch {
-    return null
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw e
   }
   for (const name of entries) {
     const m = name.match(/^state_(\d+)\.sqlite$/)
@@ -71,9 +75,9 @@ const CONVERSATIONS_SQL = `SELECT id, COALESCE(updated_at_ms, updated_at * 1000)
 
 /**
  * Map of Codex sessionId (== threadId) -> { title, archived, conversationUpdatedAt }, read from the
- * newest `state_*.sqlite`, and whether it was read. `read` is false when a state DB exists but could
- * not be opened or queried (schema drift, or a readonly-open race while Codex is mid-write — see the
- * gotcha): `threads` then holds whatever titles came back before the failure, so callers keep their
+ * newest `state_*.sqlite`, and whether it was read. `read` is false when the Codex home can't be
+ * listed, or a state DB exists but could not be opened or queried (schema drift, or a readonly-open race
+ * while Codex is mid-write — see the gotcha): `threads` then holds whatever titles came back before the failure, so callers keep their
  * rollout-derived fallback, but its absences prove nothing. No DB at all reads as an empty index.
  * Includes EVERY thread row, so the caller can both prefer the DB title and drop archived ids; the
  * title is the raw value ('' when absent) — the indexer applies the non-empty check.
@@ -82,7 +86,12 @@ export function readCodexThreads(
   home: string = defaultCodexHome()
 ): { threads: Map<string, CodexThreadRow>; read: boolean } {
   const threads = new Map<string, CodexThreadRow>()
-  const dbPath = newestStateDb(home)
+  let dbPath: string | null
+  try {
+    dbPath = newestStateDb(home)
+  } catch {
+    return { threads, read: false }
+  }
   if (!dbPath) return { threads, read: true }
 
   let db: DatabaseSync | undefined

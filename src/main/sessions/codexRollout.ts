@@ -16,6 +16,7 @@ import { open, readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { createZstdDecompress, zstdDecompressSync } from 'node:zlib'
+import type { AgentKind } from '../../shared/types'
 
 const PREFIX = 'rollout-'
 const PLAIN_SUFFIX = '.jsonl'
@@ -51,6 +52,15 @@ export function rolloutSiblingPath(filePath: string): string | null {
   if (filePath.endsWith(COMPRESSED_SUFFIX)) return filePath.slice(0, -ZSTD_EXT.length)
   if (filePath.endsWith(PLAIN_SUFFIX)) return filePath + ZSTD_EXT
   return null
+}
+
+/**
+ * The path whose cached metadata a session file may take over: a Codex rollout's other form, since
+ * compressing or restoring one moves its content to the sibling path unchanged. Claude transcripts
+ * never move, so they have none.
+ */
+export function metaAlias(agent: AgentKind, filePath: string): string | null {
+  return agent === 'codex' ? rolloutSiblingPath(filePath) : null
 }
 
 /**

@@ -478,6 +478,49 @@ describe.skipIf(!DatabaseSync)('indexConversations Codex coverage', () => {
     }
   })
 
+  it('counts a fork whose history is all in its base as partial, though it has no messages to show', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-fork-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      const shown = await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      const fork = randomUUID()
+      const dir = path.join(codexRoot, '2026', '07', '27')
+      const meta = { id: fork, session_id: fork, cwd: CWD_A, originator: 'codex-tui', source: 'cli', history_base: { thread_id: shown } }
+      await writeFile(
+        path.join(dir, `rollout-2026-07-27T13-00-00-${fork}.jsonl`),
+        jsonl([{ timestamp: '2026-07-27T13:00:00.000Z', type: 'session_meta', payload: meta }]),
+        'utf8'
+      )
+      // An archived fork is not a conversation Codex lists.
+      const archived = randomUUID()
+      await writeFile(
+        path.join(dir, `rollout-2026-07-27T15-00-00-${archived}.jsonl`),
+        jsonl([{ timestamp: '2026-07-27T15:00:00.000Z', type: 'session_meta', payload: { ...meta, id: archived, session_id: archived } }]),
+        'utf8'
+      )
+      // An empty rollout with nothing in another rollout is just empty, not partial.
+      const empty = randomUUID()
+      await writeFile(
+        path.join(dir, `rollout-2026-07-27T14-00-00-${empty}.jsonl`),
+        jsonl([{ timestamp: '2026-07-27T14:00:00.000Z', type: 'session_meta', payload: { ...meta, id: empty, session_id: empty, history_base: undefined } }]),
+        'utf8'
+      )
+      const db = new DatabaseSync!(path.join(root, 'state_5.sqlite'))
+      db.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, first_user_message TEXT, archived INTEGER,
+        updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
+      const ins = db.prepare(`INSERT INTO threads VALUES (?, '', '', 0, 1000000000, NULL, 'hi', NULL, 'cli')`)
+      ins.run(shown)
+      ins.run(fork)
+      db.prepare(`INSERT INTO threads VALUES (?, '', '', 1, 1000000000, NULL, 'hi', NULL, 'cli')`).run(archived)
+      db.close()
+      const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([shown])
+      expect(snapshot.codexGap).toEqual({ missing: 0, partial: 1 })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it("repeats the last pass's gap when Codex's index cannot be read", async () => {
     const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-unread-'))
     const codexRoot = path.join(root, 'sessions')
