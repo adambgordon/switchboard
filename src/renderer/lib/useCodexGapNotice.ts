@@ -21,8 +21,7 @@ function save(value: number | null): void {
 
 /**
  * Whether the unreadable-Codex notice shows for `count`, and how to dismiss it (see codexGapNotice).
- * Call only with a count from a finished index, because a count of 0 forgets the dismissal. A null
- * count is unknown and keeps it.
+ * Pass null while the count is unknown (see codexGapCount), because a count of 0 forgets the dismissal.
  */
 export function useCodexGapNotice(count: number | null): { show: boolean; dismiss: () => void } {
   const [dismissedAt, setDismissedAt] = useState<number | null>(load)

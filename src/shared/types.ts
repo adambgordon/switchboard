@@ -249,7 +249,7 @@ export interface ConversationIndexSnapshot {
 
 /**
  * Codex conversations Switchboard could not read in full: ones Codex's index lists that have no
- * readable rollout here (`missing`), and shown ones whose history starts in another rollout (`partial`).
+ * rollout file here (`missing`), and ones whose history starts in another rollout (`partial`).
  */
 export interface CodexGap {
   missing: number

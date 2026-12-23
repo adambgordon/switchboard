@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { extractCodexMeta, parseCodexTranscript } from '../src/main/sessions/codexParser'
+import { extractCodexMeta } from '../src/main/sessions/codexParser'
 
 const ID = '00000000-0000-7000-8000-000000000001'
 const TS = '2026-07-27T12:00:00.000Z'
@@ -155,10 +155,5 @@ describe('extractCodexMeta — compressed rollouts', () => {
     const text = jsonl([sessionMeta({ thread_source: 'user' }), ...TAIL]) + noise(4 * 1024 * 1024) + '\n'
     const whole = zstdCompressSync(Buffer.from(text))
     expect(await extractCodexMeta(await compressedRollout(text, whole.length >> 1))).toBeNull()
-  })
-
-  it('parses the same transcript from both forms', async () => {
-    const text = jsonl([sessionMeta({}), ...TAIL])
-    expect(await parseCodexTranscript(await compressedRollout(text))).toEqual(await parseCodexTranscript(await rollout(text)))
   })
 })

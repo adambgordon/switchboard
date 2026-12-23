@@ -269,9 +269,8 @@ async function indexCodexMetas(
     out.push(title === meta.title ? meta : { ...meta, title })
   }
   const listed = new Set(files.map(sessionIdFromPath))
-  // An index that could not be read says nothing about which conversations are missing, so the last
-  // answer stands, or "unknown" when there is none, rather than a false "none", which would also
-  // forget the notice's dismissal.
+  // An unread index proves nothing missing. Repeat the last answer, or report unknown, because a false
+  // "none" would also clear the notice's dismissal.
   const gap = read
     ? codexCoverageGap(threads, listed, [...out, ...unshownPartial], Date.now())
     : previousGap ?? 'unknown'

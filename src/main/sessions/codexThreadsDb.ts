@@ -76,9 +76,10 @@ const CONVERSATIONS_SQL = `SELECT id, COALESCE(updated_at_ms, updated_at * 1000)
 /**
  * Map of Codex sessionId (== threadId) -> { title, archived, conversationUpdatedAt }, read from the
  * newest `state_*.sqlite`, and whether it was read. `read` is false when the Codex home can't be
- * listed, or a state DB exists but could not be opened or queried (schema drift, or a readonly-open race
- * while Codex is mid-write — see the gotcha): `threads` then holds whatever titles came back before the failure, so callers keep their
- * rollout-derived fallback, but its absences prove nothing. No DB at all reads as an empty index.
+ * listed, or a state DB exists but could not be opened or queried (schema drift, or a readonly-open
+ * race while Codex is mid-write — see the gotcha). `threads` then holds whatever titles came back
+ * before the failure, so callers keep their rollout-derived fallback, but its absences prove nothing.
+ * No DB at all reads as an empty index.
  * Includes EVERY thread row, so the caller can both prefer the DB title and drop archived ids; the
  * title is the raw value ('' when absent) — the indexer applies the non-empty check.
  */

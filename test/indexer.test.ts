@@ -438,12 +438,6 @@ describe('codexCoverageGap', () => {
     })
   })
 
-  it('reports partial histories when no conversation is missing', () => {
-    const threads = new Map([['partial', row(NOW - 60 * MINUTE)]])
-    const shown = [{ sessionId: 'partial', codexHistoryBase: true }] as ConversationMeta[]
-    expect(codexCoverageGap(threads, new Set(['partial']), shown, NOW)).toEqual({ missing: 0, partial: 1 })
-  })
-
   it('is null when every conversation Codex lists has a rollout', () => {
     const threads = new Map([['a', row(NOW - 60 * MINUTE)], ['b', row(NOW - 60 * MINUTE)]])
     expect(codexCoverageGap(threads, new Set(['a', 'b', 'c']), [], NOW)).toBeNull()

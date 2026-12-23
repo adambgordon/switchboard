@@ -115,8 +115,8 @@ describe('listCodexRollouts and resolveCodexFile', () => {
 })
 
 describe('decompressRollout', () => {
-  // Sizes across the header's one-, two- and four-byte content-size fields.
-  it.each([10, 1000, 100_000])('round-trips %i bytes', (bytes) => {
+  // Sizes for the header's one- and two-byte content-size fields; the four-byte one is the next case.
+  it.each([10, 1000])('round-trips %i bytes', (bytes) => {
     const text = Buffer.from(noisyText(bytes))
     expect(decompressRollout(zstdCompressSync(text)).equals(text)).toBe(true)
   })

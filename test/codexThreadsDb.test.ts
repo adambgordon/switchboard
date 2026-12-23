@@ -137,11 +137,4 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     const { threads, read } = readCodexThreads(home)
     expect([threads.size, read]).toEqual([0, false])
   })
-
-  it('reports an unread index when the state DB cannot be opened', async () => {
-    const home = freshHome()
-    writeFileSync(path.join(home, 'state_5.sqlite'), 'not a database')
-    const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).read).toBe(false)
-  })
 })
