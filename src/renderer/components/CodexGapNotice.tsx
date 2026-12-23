@@ -1,32 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
 import type { CodexGap } from '@shared/types'
-import { codexGapDetails, codexGapSummary } from '../lib/codexGapNotice'
+import { codexGapMessage } from '../lib/codexGapNotice'
 import { useCodexGapNotice } from '../lib/useCodexGapNotice'
 import { Close } from './icons'
 
 /**
- * A one-line report above the rail's rows of Codex conversations Switchboard could not read, with a
- * copy of the details for an agent to explain and a dismissal. Mount it only once the index has run.
+ * A two-line report above the rail's rows of Codex conversations Switchboard could not read. Its text
+ * is selectable and says enough to paste into an agent's conversation. The dismiss button sits outside
+ * the selectable text, so selecting all of it copies only the two lines. Mount it only once the index
+ * has run, because a count of 0 forgets the dismissal.
  */
-export default function CodexGapNotice({ gap, version }: { gap: CodexGap | null; version: string | null }) {
-  const notice = useCodexGapNotice(gap?.count ?? 0)
-  const [copied, setCopied] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(timer.current), [])
+export default function CodexGapNotice({ gap }: { gap: CodexGap | null }) {
+  const notice = useCodexGapNotice(gap ? gap.missing + gap.partial : 0)
   if (!gap || !notice.show) return null
-  const copy = (): void => {
-    void navigator.clipboard.writeText(codexGapDetails(gap, version))
-    setCopied(true)
-    window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => setCopied(false), 1200)
-  }
+  const [summary, detail] = codexGapMessage(gap)
   return (
     <div className="sb-rail-notice" role="status">
-      <span>{codexGapSummary(gap.count)}</span>
-      <span className="sb-sep" aria-hidden="true" />
-      <button type="button" className="sb-rail-notice-action" onClick={copy}>
-        {copied ? 'Copied' : 'Copy details'}
-      </button>
+      <div className="sb-rail-notice-text">
+        <div>{summary}</div>
+        <div className="sb-rail-notice-detail">{detail}</div>
+      </div>
       <button
         type="button"
         className="sb-rail-notice-close"

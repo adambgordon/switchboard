@@ -2717,7 +2717,6 @@ export default function App() {
             onSetAllCollapsed={setAllCollapsed}
             loading={loading}
             codexGap={codexGap}
-            appVersion={updates.info?.version ?? null}
             selectedSessionId={selectedId}
             picked={railPicks.ids}
             onPick={pickRow}

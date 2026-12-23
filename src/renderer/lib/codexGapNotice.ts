@@ -1,6 +1,6 @@
 /**
- * The rail's notice about Codex conversations Switchboard could not read: when it shows, and the
- * details it copies. Pure, so it is importable under the node tsconfig; the localStorage half lives in
+ * The rail's notice about Codex conversations Switchboard could not read: when it shows, and what it
+ * says. Pure, so it is importable under the node tsconfig; the localStorage half lives in
  * useCodexGapNotice.
  */
 
@@ -28,44 +28,25 @@ export function codexGapNotice(
   return { show: dismissedAt === null || count > dismissedAt, dismissedAt }
 }
 
-/** The notice's own line, which the copied details also open with. */
-export function codexGapSummary(count: number): string {
-  return `${count} Codex ${count === 1 ? 'conversation' : 'conversations'} couldn't be read`
-}
-
-const REASONS: Record<CodexGap['threads'][number]['reason'], string> = {
-  'no-rollout': 'no readable rollout file',
-  'partial-history': 'partial history: its rollout declares history_base, so its start is in another rollout'
-}
+const SOURCE = 'Source: github.com/adambgordon/switchboard'
 
 /**
- * The details the notice copies: a self-contained message an agent can act on with nothing else,
- * naming the app, what was compared, what a gap usually means, and the affected thread ids.
+ * The notice's two lines. The first says what happened. The second says what was compared and where
+ * Switchboard's source is, so the text alone, selected and pasted into an agent's conversation, is
+ * enough for the agent to look into it. Plain sentences only, because the copied text is all an agent
+ * sees.
  */
-export function codexGapDetails(gap: CodexGap, version: string | null): string {
-  const listed = gap.threads.length < gap.count ? `${gap.threads.length} of ${gap.count}` : `${gap.count}`
-  return [
-    `Switchboard reported: ${codexGapSummary(gap.count)}.`,
-    '',
-    'Switchboard is an open-source macOS app that browses and resumes Claude Code and Codex',
-    'conversations by reading the files those agents write.',
-    'Source and docs: https://github.com/adambgordon/switchboard',
-    `Switchboard version: ${version ?? 'unknown'}`,
-    '',
-    "What it compared: Codex's own index of conversations (the `threads` table in",
-    "~/.codex/state_*.sqlite: unarchived rows with a preview, no parent thread, source 'cli' or",
-    "'vscode') against the rollout files it can read (~/.codex/sessions/**/rollout-*-<id>.jsonl or",
-    'rollout-*-<id>.jsonl.zst).',
-    '',
-    'What it likely means: Codex may have changed how or where it stores conversations, or these',
-    "conversations' rollout files are missing or unreadable.",
-    '',
-    `Affected conversations by Codex thread id (${listed}):`,
-    ...gap.threads.map((t) => `- ${t.id}: ${REASONS[t.reason]}`),
-    '',
-    "To investigate: look up each id in the threads table (its rollout_path column), check whether that",
-    'file, or the same path with .zst added, exists and is readable, and compare with how Switchboard',
-    'reads rollouts (src/main/sessions/codexRollout.ts and codexCoverageGap in',
-    'src/main/sessions/indexer.ts in the repository above).'
-  ].join('\n')
+export function codexGapMessage(gap: CodexGap): [string, string] {
+  const count = gap.missing + gap.partial
+  const one = count === 1
+  const summary = `${count} Codex ${one ? 'conversation' : 'conversations'} couldn't be read`
+  const lists = `Codex's index (~/.codex/state_*.sqlite) lists ${one ? 'it' : 'them'}, but Switchboard found`
+  const detail =
+    gap.partial === 0
+      ? `${lists} no readable rollout file for ${one ? 'it' : 'them'} in ~/.codex/sessions.`
+      : gap.missing === 0
+        ? `${lists} only part of ${one ? 'its' : 'their'} history in ~/.codex/sessions (history_base).`
+        : `${lists} no readable rollout file in ~/.codex/sessions for ${gap.missing} of them, or found ` +
+          `only part of the history (history_base) for ${gap.partial}.`
+  return [summary, `${detail} ${SOURCE}`]
 }

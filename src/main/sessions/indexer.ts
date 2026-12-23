@@ -14,13 +14,12 @@
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import {
-  CODEX_GAP_LISTED,
-  type AgentKind,
-  type CodexGap,
-  type ConversationGroup,
-  type ConversationIndexSnapshot,
-  type ConversationMeta
+import type {
+  AgentKind,
+  CodexGap,
+  ConversationGroup,
+  ConversationIndexSnapshot,
+  ConversationMeta
 } from '../../shared/types'
 import { extractMeta } from './parser'
 import { extractCodexMeta } from './codexParser'
@@ -208,18 +207,13 @@ export function codexCoverageGap(
   shown: readonly ConversationMeta[],
   now: number
 ): CodexGap | null {
-  const gap: CodexGap['threads'] = shown
-    .filter((meta) => meta.codexHistoryBase)
-    .map((meta) => ({ id: meta.sessionId, reason: 'partial-history' as const }))
+  const partial = shown.filter((meta) => meta.codexHistoryBase).length
+  let missing = 0
   for (const [id, row] of threads) {
     const updatedAt = row.conversationUpdatedAt
-    if (updatedAt !== undefined && !listed.has(id) && now - updatedAt >= CODEX_COVERAGE_GRACE_MS) {
-      gap.push({ id, reason: 'no-rollout' })
-    }
+    if (updatedAt !== undefined && !listed.has(id) && now - updatedAt >= CODEX_COVERAGE_GRACE_MS) missing += 1
   }
-  if (gap.length === 0) return null
-  gap.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  return { count: gap.length, threads: gap.slice(0, CODEX_GAP_LISTED) }
+  return missing + partial > 0 ? { missing, partial } : null
 }
 
 /**
@@ -228,7 +222,11 @@ export function codexCoverageGap(
  * separately. A headless rollout is left out without being hidden, like a headless Claude transcript.
  * Empty results if the root is missing.
  */
-async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
+async function indexCodexMetas(
+  root: string,
+  resolve: MetaResolver,
+  previousGap: CodexGap | null
+): Promise<{
   metas: ConversationMeta[]
   hiddenSessionIds: string[]
   gap: CodexGap | null
@@ -243,7 +241,7 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
   // durable `session_index.jsonl`; resolveCodexTitle prefers a distinct DB title, else the session
   // name, else the rollout-derived one — so a reverted DB title still surfaces the real rename. Spread
   // so the overlay doesn't mutate the cached meta (the cache keys on file mtime/size, not title).
-  const threads = readCodexThreads(path.dirname(root))
+  const { threads, read } = readCodexThreads(path.dirname(root))
   const sessionNames = readCodexSessionNames(path.dirname(root))
 
   const out: ConversationMeta[] = []
@@ -266,7 +264,10 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
     out.push(title === meta.title ? meta : { ...meta, title })
   }
   const listed = new Set(files.map(sessionIdFromPath))
-  return { metas: out, hiddenSessionIds, gap: codexCoverageGap(threads, listed, out, Date.now()) }
+  // An index that could not be read says nothing about which conversations are missing, so the last
+  // answer stands rather than a false "none", which would also forget the notice's dismissal.
+  const gap = read ? codexCoverageGap(threads, listed, out, Date.now()) : previousGap
+  return { metas: out, hiddenSessionIds, gap }
 }
 
 /** Resolve a batch of cwds to their projects in one call (see {@link ProjectRoots.resolveAll}). */
@@ -290,6 +291,8 @@ export interface IndexOptions {
    * what the index does with the result. Must never reject: resolve null for "no metadata".
    */
   resolveMeta?: MetaResolver
+  /** The Codex gap the last pass reported, repeated when this pass cannot read Codex's index. */
+  previousCodexGap?: CodexGap | null
 }
 
 /** Metadata for one listed session file of the given agent; null when it has none. */
@@ -408,7 +411,7 @@ export async function indexConversations(
 
   const [claudeMetas, codex] = await Promise.all([
     indexClaudeMetas(claudeRoot, resolve),
-    indexCodexMetas(codexSessionsRoot, resolve)
+    indexCodexMetas(codexSessionsRoot, resolve, options.previousCodexGap ?? null)
   ])
 
   const groups = new Map<string, ConversationMeta[]>()

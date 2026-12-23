@@ -249,36 +249,43 @@
   color: var(--ink-ghost);
   line-height: 1.45;
 }
-/* A one-line report above the rows of conversations the rail cannot show. Neutral ink, because it
-   reports rather than warns, and inset to line up with the rows' text. Its close button sits at the
-   trailing edge, where a dismissal is looked for. */
+/* A report above the rows of conversations the rail cannot show: a summary line, then a smaller detail
+   line. Neutral ink, because it reports rather than warns, and inset to line up with the rows' text.
+   Only the text is selectable, as Preferences is (the global body sets user-select:none), so selecting
+   it all and copying gives just the two lines. The dismiss button sits beside the text, outside it. */
 .sb-rail-notice {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 6px;
+  align-items: flex-start;
+  gap: 6px;
   padding: 0 calc(var(--rail-text-inset) - var(--rail-inset) - var(--bar-thin)) 2px;
   font-size: var(--text-xs);
   color: var(--ink-faint);
   line-height: 1.45;
 }
-.sb-rail-notice-action,
+.sb-rail-notice-text {
+  flex: 1;
+  min-width: 0;
+  user-select: text;
+  cursor: text;
+}
+.sb-rail-notice-detail {
+  font-size: var(--text-2xs);
+  color: var(--ink-ghost);
+  overflow-wrap: anywhere;
+}
 .sb-rail-notice-close {
+  display: inline-flex;
+  flex: none;
+  margin-top: 3px;
   padding: 0;
   background: none;
   border: none;
   cursor: pointer;
-  font: inherit;
-  color: var(--ink-soft);
+  color: var(--ink-faint);
   transition: color var(--dur-fast) var(--ease);
 }
-.sb-rail-notice-action:hover,
 .sb-rail-notice-close:hover {
   color: var(--ink);
-}
-.sb-rail-notice-close {
-  display: inline-flex;
-  margin-left: auto;
 }
 
 /* Selection and hover SNAP: easing the selected fill in on the new row and out on the old one reads

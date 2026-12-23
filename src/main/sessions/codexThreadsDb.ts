@@ -71,16 +71,19 @@ const CONVERSATIONS_SQL = `SELECT id, COALESCE(updated_at_ms, updated_at * 1000)
 
 /**
  * Map of Codex sessionId (== threadId) -> { title, archived, conversationUpdatedAt }, read from the
- * newest `state_*.sqlite`.
+ * newest `state_*.sqlite`, and whether it was read. `read` is false when a state DB exists but could
+ * not be opened or queried (schema drift, or a readonly-open race while Codex is mid-write — see the
+ * gotcha): `threads` then holds whatever titles came back before the failure, so callers keep their
+ * rollout-derived fallback, but its absences prove nothing. No DB at all reads as an empty index.
  * Includes EVERY thread row, so the caller can both prefer the DB title and drop archived ids; the
- * title is the raw value ('' when absent) — the indexer applies the non-empty check. Returns an empty
- * map on any failure (missing DB, schema drift, or a readonly-open race while Codex is mid-write —
- * see the gotcha), leaving callers on their rollout-derived fallback.
+ * title is the raw value ('' when absent) — the indexer applies the non-empty check.
  */
-export function readCodexThreads(home: string = defaultCodexHome()): Map<string, CodexThreadRow> {
+export function readCodexThreads(
+  home: string = defaultCodexHome()
+): { threads: Map<string, CodexThreadRow>; read: boolean } {
   const threads = new Map<string, CodexThreadRow>()
   const dbPath = newestStateDb(home)
-  if (!dbPath) return threads
+  if (!dbPath) return { threads, read: true }
 
   let db: DatabaseSync | undefined
   try {
@@ -101,7 +104,7 @@ export function readCodexThreads(home: string = defaultCodexHome()): Map<string,
       if (thread && typeof row.updated === 'number') thread.conversationUpdatedAt = row.updated
     }
   } catch {
-    return threads
+    return { threads, read: false }
   } finally {
     try {
       db?.close()
@@ -109,5 +112,5 @@ export function readCodexThreads(home: string = defaultCodexHome()): Map<string,
       /* already closed */
     }
   }
-  return threads
+  return { threads, read: true }
 }

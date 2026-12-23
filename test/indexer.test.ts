@@ -428,21 +428,11 @@ describe('codexCoverageGap', () => {
       ['not-a-conversation', row()]
     ])
     const shown = [{ sessionId: 'found' }, { sessionId: 'partial', codexHistoryBase: true }] as ConversationMeta[]
-    expect(codexCoverageGap(threads, new Set(['found', 'partial']), shown, NOW)).toEqual({
-      count: 2,
-      threads: [
-        { id: 'missing', reason: 'no-rollout' },
-        { id: 'partial', reason: 'partial-history' }
-      ]
+    const shownMore = [...shown, { sessionId: 'partial-2', codexHistoryBase: true }] as ConversationMeta[]
+    expect(codexCoverageGap(threads, new Set(['found', 'partial', 'partial-2']), shownMore, NOW)).toEqual({
+      missing: 1,
+      partial: 2
     })
-  })
-
-  it('counts every conversation but names only the first ones by id', () => {
-    const ids = Array.from({ length: 25 }, (_, i) => `id-${String(25 - i).padStart(2, '0')}`)
-    const threads = new Map(ids.map((id) => [id, row(NOW - 60 * MINUTE)]))
-    const gap = codexCoverageGap(threads, new Set(), [], NOW)
-    expect(gap?.count).toBe(25)
-    expect(gap?.threads.map((t) => t.id)).toEqual(Array.from({ length: 20 }, (_, i) => `id-${String(i + 1).padStart(2, '0')}`))
   })
 
   it('is null when every conversation Codex lists has a rollout', () => {
@@ -468,7 +458,28 @@ describe.skipIf(!DatabaseSync)('indexConversations Codex coverage', () => {
       db.close()
       const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot)
       expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([compressed])
-      expect(snapshot.codexGap).toEqual({ count: 1, threads: [{ id: missing, reason: 'no-rollout' }] })
+      expect(snapshot.codexGap).toEqual({ missing: 1, partial: 0 })
+      // A readable index decides on its own, whatever the last pass said.
+      const again = await indexConversations(path.join(root, 'no-claude'), codexRoot, undefined, {
+        previousCodexGap: { missing: 9, partial: 9 }
+      })
+      expect(again.codexGap).toEqual({ missing: 1, partial: 0 })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it("repeats the last pass's gap when Codex's index cannot be read", async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-unread-'))
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await writeFile(path.join(root, 'state_5.sqlite'), 'not a database')
+      const previous = { missing: 4, partial: 1 }
+      const kept = await indexConversations(path.join(root, 'no-claude'), codexRoot, undefined, { previousCodexGap: previous })
+      expect(kept.codexGap).toEqual(previous)
+      const none = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(none.codexGap).toBeUndefined()
     } finally {
       await rm(root, { recursive: true, force: true })
     }

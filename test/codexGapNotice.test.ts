@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { codexGapDetails, codexGapNotice, parseDismissedAt } from '../src/renderer/lib/codexGapNotice'
+import { codexGapMessage, codexGapNotice, parseDismissedAt } from '../src/renderer/lib/codexGapNotice'
 
 describe('codexGapNotice', () => {
   it('shows a gap nobody has dismissed', () => {
@@ -27,51 +27,35 @@ describe('parseDismissedAt', () => {
   })
 })
 
-describe('codexGapDetails', () => {
-  it('writes a self-contained message an agent can act on', () => {
-    const gap = {
-      count: 3,
-      threads: [
-        { id: '00000000-0000-4000-8000-000000000001', reason: 'no-rollout' as const },
-        { id: '00000000-0000-4000-8000-000000000002', reason: 'no-rollout' as const },
-        { id: '00000000-0000-4000-8000-000000000003', reason: 'partial-history' as const }
-      ]
-    }
-    expect(codexGapDetails(gap, '1.2.3')).toBe(
-      [
-        "Switchboard reported: 3 Codex conversations couldn't be read.",
-        '',
-        'Switchboard is an open-source macOS app that browses and resumes Claude Code and Codex',
-        'conversations by reading the files those agents write.',
-        'Source and docs: https://github.com/adambgordon/switchboard',
-        'Switchboard version: 1.2.3',
-        '',
-        "What it compared: Codex's own index of conversations (the `threads` table in",
-        "~/.codex/state_*.sqlite: unarchived rows with a preview, no parent thread, source 'cli' or",
-        "'vscode') against the rollout files it can read (~/.codex/sessions/**/rollout-*-<id>.jsonl or",
-        'rollout-*-<id>.jsonl.zst).',
-        '',
-        'What it likely means: Codex may have changed how or where it stores conversations, or these',
-        "conversations' rollout files are missing or unreadable.",
-        '',
-        'Affected conversations by Codex thread id (3):',
-        '- 00000000-0000-4000-8000-000000000001: no readable rollout file',
-        '- 00000000-0000-4000-8000-000000000002: no readable rollout file',
-        '- 00000000-0000-4000-8000-000000000003: partial history: its rollout declares history_base, so its start is in another rollout',
-        '',
-        'To investigate: look up each id in the threads table (its rollout_path column), check whether that',
-        'file, or the same path with .zst added, exists and is readable, and compare with how Switchboard',
-        'reads rollouts (src/main/sessions/codexRollout.ts and codexCoverageGap in',
-        'src/main/sessions/indexer.ts in the repository above).'
-      ].join('\n')
-    )
+describe('codexGapMessage', () => {
+  it('says the conversations have no rollout file when none is partial', () => {
+    expect(codexGapMessage({ missing: 3, partial: 0 })).toEqual([
+      "3 Codex conversations couldn't be read",
+      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found no readable rollout file for them in ~/.codex/sessions. Source: github.com/adambgordon/switchboard"
+    ])
   })
 
-  it('says how many it names when it names only some, in the singular too, and an unknown version', () => {
-    const one = codexGapDetails({ count: 1, threads: [{ id: 'a', reason: 'no-rollout' }] }, null)
-    expect(one).toContain("Switchboard reported: 1 Codex conversation couldn't be read.")
-    expect(one).toContain('Switchboard version: unknown')
-    const some = codexGapDetails({ count: 25, threads: [{ id: 'a', reason: 'no-rollout' }] }, '1.2.3')
-    expect(some).toContain('Affected conversations by Codex thread id (1 of 25):')
+  it('says only part of the history was found when every one is partial', () => {
+    expect(codexGapMessage({ missing: 0, partial: 2 })).toEqual([
+      "2 Codex conversations couldn't be read",
+      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found only part of their history in ~/.codex/sessions (history_base). Source: github.com/adambgordon/switchboard"
+    ])
+  })
+
+  it('gives both counts when some are missing and some partial', () => {
+    expect(codexGapMessage({ missing: 2, partial: 1 })).toEqual([
+      "3 Codex conversations couldn't be read",
+      "Codex's index (~/.codex/state_*.sqlite) lists them, but Switchboard found no readable rollout file in ~/.codex/sessions for 2 of them, or found only part of the history (history_base) for 1. Source: github.com/adambgordon/switchboard"
+    ])
+  })
+
+  it('speaks of one conversation in the singular', () => {
+    expect(codexGapMessage({ missing: 1, partial: 0 })).toEqual([
+      "1 Codex conversation couldn't be read",
+      "Codex's index (~/.codex/state_*.sqlite) lists it, but Switchboard found no readable rollout file for it in ~/.codex/sessions. Source: github.com/adambgordon/switchboard"
+    ])
+    expect(codexGapMessage({ missing: 0, partial: 1 })[1]).toBe(
+      "Codex's index (~/.codex/state_*.sqlite) lists it, but Switchboard found only part of its history in ~/.codex/sessions (history_base). Source: github.com/adambgordon/switchboard"
+    )
   })
 })

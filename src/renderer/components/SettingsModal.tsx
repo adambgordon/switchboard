@@ -763,8 +763,8 @@ export default function SettingsModal({
                   <div className="sb-faq-a">
                     Switchboard&apos;s code and docs are public, so Claude Code or Codex can answer questions
                     about it. Start a conversation (<strong>⌘N</strong>), ask about Switchboard, and point the
-                    agent at <code>{REPO_URL}</code>. Paste in any message Switchboard shows, including
-                    copied details.
+                    agent at <code>{REPO_URL}</code>. Select and paste any message Switchboard shows into
+                    the conversation.
                   </div>
                 </div>
                 <div className="sb-faq-item">

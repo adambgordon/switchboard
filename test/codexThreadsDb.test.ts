@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { createRequire } from 'node:module'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -64,7 +64,9 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
       ['id-d', 'Title D', 0, 'first msg of d']
     ])
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    const threads = readCodexThreads(home)
+    const { threads, read } = readCodexThreads(home)
+    // This schema lacks the columns that say which threads are conversations, so the read is partial.
+    expect(read).toBe(false)
     expect(threads.get('id-a')).toEqual({ title: 'Alpha thread', firstUserMessage: '', archived: false })
     expect(threads.get('id-b')).toEqual({ title: '  ', firstUserMessage: '', archived: false })
     expect(threads.get('id-c')).toEqual({ title: 'Archived one', firstUserMessage: '', archived: true })
@@ -80,13 +82,14 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     makeStateDb(home, 3, [['id-a', 'OLD title', 0]])
     makeStateDb(home, 5, [['id-a', 'NEW title', 0]])
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).get('id-a')?.title).toBe('NEW title')
+    expect(readCodexThreads(home).threads.get('id-a')?.title).toBe('NEW title')
   })
 
-  it('returns an empty map when the home has no state DB', async () => {
+  it('reads a home with no state DB as an empty index', async () => {
     const home = freshHome()
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).size).toBe(0)
+    const { threads, read } = readCodexThreads(home)
+    expect([threads.size, read]).toEqual([0, true])
   })
 
   it('dates only the threads Codex lists as conversations', async () => {
@@ -105,7 +108,9 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     ins.run('archived', 1, 5, 5_000, 'hi', null, 'cli')
     db.close()
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    const dated = [...readCodexThreads(home)].map(([id, row]) => [id, row.conversationUpdatedAt])
+    const { threads, read } = readCodexThreads(home)
+    expect(read).toBe(true)
+    const dated = [...threads].map(([id, row]) => [id, row.conversationUpdatedAt])
     expect(dated).toEqual([
       ['terminal', 5_123],
       ['editor', 7_000],
@@ -117,10 +122,18 @@ describe.skipIf(!DatabaseSync)('readCodexThreads', () => {
     ])
   })
 
-  it('returns an empty map (never throws) when the threads table is missing', async () => {
+  it('reports an unread index (never throws) when the threads table is missing', async () => {
     const home = freshHome()
     makeStateDb(home, 5, [], false)
     const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
-    expect(readCodexThreads(home).size).toBe(0)
+    const { threads, read } = readCodexThreads(home)
+    expect([threads.size, read]).toEqual([0, false])
+  })
+
+  it('reports an unread index when the state DB cannot be opened', async () => {
+    const home = freshHome()
+    writeFileSync(path.join(home, 'state_5.sqlite'), 'not a database')
+    const { readCodexThreads } = await import('../src/main/sessions/codexThreadsDb')
+    expect(readCodexThreads(home).read).toBe(false)
   })
 })

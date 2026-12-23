@@ -24,7 +24,7 @@ describe('session visibility', () => {
   })
 
   it('keeps the unreadable Codex conversations', () => {
-    const codexGap = { count: 1, threads: [{ id: 'X', reason: 'no-rollout' as const }] }
+    const codexGap = { missing: 2, partial: 1 }
     expect(retainHiddenSessions({ groups: [], hiddenSessionIds: [], codexGap }, hidden).codexGap).toBe(codexGap)
   })
 
