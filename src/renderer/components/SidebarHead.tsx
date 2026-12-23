@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefO
 import type { SidebarMode } from '../lib/sidebarPrefs'
 import { NO_FILTER, RAIL_CRITERIA, type RailCriterion, type RailFilter } from '../lib/railFilter'
 import { Check, Close, CollapseAll, Compose, ExpandAll, EyeOff, ListFilter, Search } from './icons'
+import IndexProgressBar from './IndexProgressBar'
 
 /** Each criterion's glyph, the one its command carries elsewhere: Hide's eye, the read/unread dot. */
 const CRITERION_ICON: Record<RailCriterion, ReactNode> = {
@@ -242,6 +243,7 @@ export default function SidebarHead({
           </div>
         </div>
       )}
+      <IndexProgressBar />
     </div>
   )
 }
