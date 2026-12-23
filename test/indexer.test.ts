@@ -394,6 +394,44 @@ describe('indexConversations Codex subagent filtering', () => {
   })
 })
 
+describe('indexConversations listing counts', () => {
+  it('reports each agent’s file count before resolving its files, hidden and dropped files included', async () => {
+    const root = await mkdtemp(path.join(TMP_BASE, 'indexer-listed-'))
+    const claudeRoot = path.join(root, 'projects')
+    const codexRoot = path.join(root, 'sessions')
+    try {
+      await writeSession(claudeRoot, '-home-user-project-one', [msgLine('user', CWD_A, 'one')], 1_000_000_000_000)
+      await writeSession(claudeRoot, '-home-user-project-two', [msgLine('user', CWD_B, 'two')], 1_100_000_000_000)
+      await writeCodexRollout(codexRoot, CWD_A, 'user', 1_000_000_000_000)
+      await writeCodexRollout(codexRoot, CWD_A, 'subagent', 2_000_000_000_000)
+      await writeCodexRollout(codexRoot, CWD_B, 'user', 3_000_000_000_000, { originator: 'codex_exec' })
+      const events: string[] = []
+      await indexConversations(claudeRoot, codexRoot, undefined, {
+        onListed: (agent, count) => events.push(`${agent} listed ${count}`),
+        resolveMeta: async (agent) => {
+          events.push(`${agent} resolved`)
+          return null
+        }
+      })
+      for (const agent of ['claude', 'codex']) {
+        const mine = events.filter((e) => e.startsWith(agent))
+        expect(mine[0]).toBe(`${agent} listed ${agent === 'claude' ? 2 : 3}`)
+        expect(mine.slice(1)).toEqual(Array(agent === 'claude' ? 2 : 3).fill(`${agent} resolved`))
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reports zero for an agent whose root is missing', async () => {
+    const counts: string[] = []
+    await indexConversations(path.join(TMP_BASE, 'switchboard-no-claude-DOES-NOT-EXIST'), NO_CODEX, undefined, {
+      onListed: (agent, count) => counts.push(`${agent} ${count}`)
+    })
+    expect(counts.sort()).toEqual(['claude 0', 'codex 0'])
+  })
+})
+
 describe('indexConversations compressed Codex rollouts', () => {
   it('indexes a compressed rollout under its id, and one present in both forms as a single row', async () => {
     const root = await mkdtemp(path.join(TMP_BASE, 'indexer-codex-zst-'))

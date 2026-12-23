@@ -225,6 +225,11 @@ export class MetaStore {
     return undefined
   }
 
+  /** Whether the next pass parses every file it lists: a launch's first pass with nothing loaded from disk. */
+  isCold(): boolean {
+    return this.launching && !this.warm
+  }
+
   /** Files still owed a background re-parse. */
   pendingCount(): number {
     return this.pending.size
