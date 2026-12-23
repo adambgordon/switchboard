@@ -338,7 +338,7 @@ export default function App() {
   // What each chooser remembers across its view remounting — see ChooserMemory.
   const chooserMemoryRef = useRef(new Map<string, ChooserMemory>())
   const [settingsPage, setSettingsPage] = useState<
-    'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq' | null
+    'appearance' | 'application' | 'notifications' | 'beta' | 'updates' | 'shortcuts' | 'faq' | 'help' | null
   >(null)
   // Conversation-info modal target: which session, and whether to open straight into title-edit vs
   // view (both the pane title and the right-click "Session details…" open in view). Null when closed.

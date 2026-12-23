@@ -752,6 +752,11 @@ body.sb-resizing .sb-pane {
 }
 /* The liveness-dot legend renders the real `.sb-dot` states (breathing / ripple / solid / hollow).
    Each dot sits in a fixed cell so its breathing halo and ripple rings have room and aren't clipped. */
+/* The Help page's link button sits under its answer at its own width, not stretched across the item. */
+.sb-help-action {
+  align-self: flex-start;
+  margin-top: 4px;
+}
 .sb-faq-legend {
   list-style: none;
   margin: 9px 0 2px;
