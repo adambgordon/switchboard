@@ -14,7 +14,14 @@
 import { readdir, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import type { AgentKind, ConversationGroup, ConversationIndexSnapshot, ConversationMeta } from '../../shared/types'
+import {
+  CODEX_GAP_LISTED,
+  type AgentKind,
+  type CodexGap,
+  type ConversationGroup,
+  type ConversationIndexSnapshot,
+  type ConversationMeta
+} from '../../shared/types'
 import { extractMeta } from './parser'
 import { extractCodexMeta } from './codexParser'
 import { defaultCodexRoot, listCodexRollouts, sessionIdFromPath } from './codexRollout'
@@ -190,23 +197,29 @@ async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<Co
 const CODEX_COVERAGE_GRACE_MS = 5 * 60_000
 
 /**
- * How many Codex conversations Switchboard cannot read in full: threads Codex lists as conversations
- * that have no rollout among `listed` (past the grace period), plus shown conversations whose history
- * starts in another rollout. A count above zero means Codex stores conversations in a way this reader
- * does not follow.
+ * The Codex conversations Switchboard cannot read in full: threads Codex lists as conversations that
+ * have no rollout among `listed` (past the grace period), plus shown conversations whose history
+ * starts in another rollout. A gap means Codex stores conversations in a way this reader does not
+ * follow. Null when there is none.
  */
 export function codexCoverageGap(
   threads: ReadonlyMap<string, CodexThreadRow>,
   listed: ReadonlySet<string>,
   shown: readonly ConversationMeta[],
   now: number
-): number {
-  let gap = shown.filter((meta) => meta.codexHistoryBase).length
+): CodexGap | null {
+  const gap: CodexGap['threads'] = shown
+    .filter((meta) => meta.codexHistoryBase)
+    .map((meta) => ({ id: meta.sessionId, reason: 'partial-history' as const }))
   for (const [id, row] of threads) {
     const updatedAt = row.conversationUpdatedAt
-    if (updatedAt !== undefined && !listed.has(id) && now - updatedAt >= CODEX_COVERAGE_GRACE_MS) gap += 1
+    if (updatedAt !== undefined && !listed.has(id) && now - updatedAt >= CODEX_COVERAGE_GRACE_MS) {
+      gap.push({ id, reason: 'no-rollout' })
+    }
   }
-  return gap
+  if (gap.length === 0) return null
+  gap.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return { count: gap.length, threads: gap.slice(0, CODEX_GAP_LISTED) }
 }
 
 /**
@@ -218,7 +231,7 @@ export function codexCoverageGap(
 async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
   metas: ConversationMeta[]
   hiddenSessionIds: string[]
-  unreadable: number
+  gap: CodexGap | null
 }> {
   const files = await listCodexRollouts(root)
   const metas = await mapWithConcurrency(files, CONCURRENCY, (f) => resolve('codex', f))
@@ -253,7 +266,7 @@ async function indexCodexMetas(root: string, resolve: MetaResolver): Promise<{
     out.push(title === meta.title ? meta : { ...meta, title })
   }
   const listed = new Set(files.map(sessionIdFromPath))
-  return { metas: out, hiddenSessionIds, unreadable: codexCoverageGap(threads, listed, out, Date.now()) }
+  return { metas: out, hiddenSessionIds, gap: codexCoverageGap(threads, listed, out, Date.now()) }
 }
 
 /** Resolve a batch of cwds to their projects in one call (see {@link ProjectRoots.resolveAll}). */
@@ -437,6 +450,6 @@ export async function indexConversations(
   return {
     groups: result,
     hiddenSessionIds: codex.hiddenSessionIds.sort(),
-    ...(codex.unreadable > 0 ? { codexUnreadable: codex.unreadable } : {})
+    ...(codex.gap ? { codexGap: codex.gap } : {})
   }
 }

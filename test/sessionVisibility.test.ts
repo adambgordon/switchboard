@@ -23,8 +23,9 @@ describe('session visibility', () => {
     expect(retainHiddenSessions({ groups: [{ ...group, conversations: [group.conversations[0]] }], hiddenSessionIds: [] }, hidden).groups).toEqual([])
   })
 
-  it('keeps the count of unreadable Codex conversations', () => {
-    expect(retainHiddenSessions({ groups: [], hiddenSessionIds: [], codexUnreadable: 3 }, hidden).codexUnreadable).toBe(3)
+  it('keeps the unreadable Codex conversations', () => {
+    const codexGap = { count: 1, threads: [{ id: 'X', reason: 'no-rollout' as const }] }
+    expect(retainHiddenSessions({ groups: [], hiddenSessionIds: [], codexGap }, hidden).codexGap).toBe(codexGap)
   })
 
   it('prunes saved panes using the same selected-neighbor rule as live bulk close', () => {

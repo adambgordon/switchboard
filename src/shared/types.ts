@@ -240,12 +240,22 @@ export interface TranscriptReply {
 export interface ConversationIndexSnapshot {
   groups: ConversationGroup[]
   hiddenSessionIds: string[]
-  /**
-   * Codex conversations Switchboard could not read in full: ones Codex lists that have no rollout here,
-   * and listed ones whose history starts in another rollout. Absent when there are none.
-   */
-  codexUnreadable?: number
+  /** Codex conversations Switchboard could not read in full. Absent when there are none. */
+  codexGap?: CodexGap
 }
+
+/**
+ * Codex conversations Switchboard could not read in full: ones Codex lists that have no rollout here
+ * (`no-rollout`), and shown ones whose history starts in another rollout (`partial-history`).
+ */
+export interface CodexGap {
+  count: number
+  /** Some of them, sorted by id: at most {@link CODEX_GAP_LISTED}. */
+  threads: Array<{ id: string; reason: 'no-rollout' | 'partial-history' }>
+}
+
+/** How many of a {@link CodexGap}'s conversations it names. */
+export const CODEX_GAP_LISTED = 20
 
 export interface ConversationGroup {
   /** Absolute cwd; the grouping key. */

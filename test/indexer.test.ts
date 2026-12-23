@@ -428,12 +428,26 @@ describe('codexCoverageGap', () => {
       ['not-a-conversation', row()]
     ])
     const shown = [{ sessionId: 'found' }, { sessionId: 'partial', codexHistoryBase: true }] as ConversationMeta[]
-    expect(codexCoverageGap(threads, new Set(['found', 'partial']), shown, NOW)).toBe(2)
+    expect(codexCoverageGap(threads, new Set(['found', 'partial']), shown, NOW)).toEqual({
+      count: 2,
+      threads: [
+        { id: 'missing', reason: 'no-rollout' },
+        { id: 'partial', reason: 'partial-history' }
+      ]
+    })
   })
 
-  it('is zero when every conversation Codex lists has a rollout', () => {
+  it('counts every conversation but names only the first ones by id', () => {
+    const ids = Array.from({ length: 25 }, (_, i) => `id-${String(25 - i).padStart(2, '0')}`)
+    const threads = new Map(ids.map((id) => [id, row(NOW - 60 * MINUTE)]))
+    const gap = codexCoverageGap(threads, new Set(), [], NOW)
+    expect(gap?.count).toBe(25)
+    expect(gap?.threads.map((t) => t.id)).toEqual(Array.from({ length: 20 }, (_, i) => `id-${String(i + 1).padStart(2, '0')}`))
+  })
+
+  it('is null when every conversation Codex lists has a rollout', () => {
     const threads = new Map([['a', row(NOW - 60 * MINUTE)], ['b', row(NOW - 60 * MINUTE)]])
-    expect(codexCoverageGap(threads, new Set(['a', 'b', 'c']), [], NOW)).toBe(0)
+    expect(codexCoverageGap(threads, new Set(['a', 'b', 'c']), [], NOW)).toBeNull()
   })
 })
 
@@ -449,11 +463,12 @@ describe.skipIf(!DatabaseSync)('indexConversations Codex coverage', () => {
         updated_at INTEGER, updated_at_ms INTEGER, preview TEXT, attached_thread_parent_id TEXT, source TEXT)`)
       const ins = db.prepare(`INSERT INTO threads VALUES (?, '', '', 0, 1000000000, NULL, 'hi', NULL, 'cli')`)
       ins.run(compressed)
-      ins.run(randomUUID())
+      const missing = randomUUID()
+      ins.run(missing)
       db.close()
       const snapshot = await indexConversations(path.join(root, 'no-claude'), codexRoot)
       expect(snapshot.groups.flatMap((g) => g.conversations.map((c) => c.sessionId))).toEqual([compressed])
-      expect(snapshot.codexUnreadable).toBe(1)
+      expect(snapshot.codexGap).toEqual({ count: 1, threads: [{ id: missing, reason: 'no-rollout' }] })
     } finally {
       await rm(root, { recursive: true, force: true })
     }

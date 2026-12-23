@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react'
-import type { AgentKind } from '@shared/types'
+import type { AgentKind, CodexGap } from '@shared/types'
 import type { SidebarBlock, SidebarModel, SidebarRow } from '../lib/sidebarModel'
 import { visibleRows } from '../lib/sidebarModel'
 import type { RailDensity, SidebarMode } from '../lib/sidebarPrefs'
@@ -11,6 +11,7 @@ import { foldFolder } from '../lib/folderFold'
 import { useFolderToggleMotion } from '../lib/folderToggle'
 import { useAutoHideScrollbar } from '../lib/useAutoHideScrollbar'
 import { useOverflowFade } from '../lib/useOverflowFade'
+import CodexGapNotice from './CodexGapNotice'
 import ConversationRow from './ConversationRow'
 import SidebarHead from './SidebarHead'
 import SidebarGroupHeader from './SidebarGroupHeader'
@@ -32,7 +33,9 @@ interface Props {
   /** True during the initial conversation index, before the model is populated. */
   loading: boolean
   /** Codex conversations that could not be read, announced above the rows when there are any. */
-  codexUnreadable?: number
+  codexGap?: CodexGap | null
+  /** The app's version, for the notice's copied details. */
+  appVersion?: string | null
   /** Conversations another window holds tabs for — those rows say so in their hover, since clicking
    *  one raises that window instead of opening here. */
   openElsewhere: Set<string>
@@ -217,7 +220,8 @@ export default function Sidebar({
   density,
   onSetAllCollapsed,
   loading,
-  codexUnreadable = 0,
+  codexGap = null,
+  appVersion = null,
   openElsewhere,
   selectedSessionId,
   picked,
@@ -626,11 +630,7 @@ export default function Sidebar({
         data-block={mode === 'folders' ? FOLDERS_BLOCK : undefined}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       >
-        {!loading && codexUnreadable > 0 && (
-          <div className="sb-rail-notice" role="status">
-            {codexUnreadable} Codex {codexUnreadable === 1 ? 'conversation' : 'conversations'} couldn&apos;t be read
-          </div>
-        )}
+        {!loading && <CodexGapNotice gap={codexGap} version={appVersion} />}
         {loading ? (
           <div className="sb-rail-empty">
             <div className="sb-rail-empty-mark" />

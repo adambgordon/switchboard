@@ -20,10 +20,12 @@ import { readdir, stat } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  CODEX_GAP_LISTED,
   CONVERSATION_MENU_ACTIONS,
   IPC,
   type AgentAvailability,
   type AgentKind,
+  type CodexGap,
   type ConversationIndexSnapshot,
   type ConversationMeta,
   type PersistedTabLayout,
@@ -657,9 +659,18 @@ let lastBroadcastSig: string | null = null
 const LIVE_TICK_MS = 500
 const LIVE_INDEX_WINDOW_MS = 2500
 
-// Dev/QA: SWITCHBOARD_FAKE_CODEX_GAP=<n> reports n unreadable Codex conversations, so the rail's notice
-// can be looked at. Inert unless set to a positive number.
+// Dev/QA: SWITCHBOARD_FAKE_CODEX_GAP=<n> reports n unreadable Codex conversations with made-up ids, so
+// the rail's notice and its copied details can be looked at. Inert unless set to a positive number.
 const fakeCodexGap = Number.parseInt(process.env.SWITCHBOARD_FAKE_CODEX_GAP ?? '', 10)
+const fakeGap: CodexGap | null = fakeCodexGap > 0
+  ? {
+    count: fakeCodexGap,
+    threads: Array.from({ length: Math.min(fakeCodexGap, CODEX_GAP_LISTED) }, (_, i) => ({
+      id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+      reason: 'no-rollout' as const
+    }))
+  }
+  : null
 
 function broadcast(channel: string, ...args: unknown[]): void {
   for (const w of BrowserWindow.getAllWindows()) {
@@ -682,7 +693,7 @@ const conversationIndex = new LatestTask(
     store.endPass()
     notificationIndexSettled = settleNotificationIndex(freshAtStart, store.pendingCount(), () => void reindexAndBroadcast())
     const visible = retainHiddenSessions(snapshot, hiddenSessionIds)
-    return fakeCodexGap > 0 ? { ...visible, codexUnreadable: fakeCodexGap } : visible
+    return fakeGap ? { ...visible, codexGap: fakeGap } : visible
   },
   (snapshot) => {
     scheduleRevalidation()
