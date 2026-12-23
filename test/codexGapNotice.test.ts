@@ -18,6 +18,11 @@ describe('codexGapNotice', () => {
   it('forgets the dismissal once nothing is unreadable', () => {
     expect(codexGapNotice(0, 3)).toEqual({ show: false, dismissedAt: null })
   })
+
+  it('shows nothing and keeps the dismissal while the count is unknown', () => {
+    expect(codexGapNotice(null, 3)).toEqual({ show: false, dismissedAt: 3 })
+    expect(codexGapNotice(null, null)).toEqual({ show: false, dismissedAt: null })
+  })
 })
 
 describe('parseDismissedAt', () => {

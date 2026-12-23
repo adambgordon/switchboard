@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import type { ConversationMeta } from '../src/shared/types'
-import { retainHiddenSessions, visibleTabDrag, visibleTabLayout } from '../src/shared/sessionVisibility'
+import {
+  retainHiddenSessions,
+  unavailableSessionIndex,
+  visibleTabDrag,
+  visibleTabLayout
+} from '../src/shared/sessionVisibility'
 import { paneReducer, restorePaneLayout, snapshotPaneLayout } from '../src/renderer/lib/paneModel'
 
 const hidden = new Set(['H', 'J'])
 
 describe('session visibility', () => {
+  it('answers a failed index with no rows, the hidden ids and an unknown Codex gap', () => {
+    expect(unavailableSessionIndex(hidden)).toEqual({ groups: [], hiddenSessionIds: ['H', 'J'], codexGap: 'unknown' })
+  })
+
   it('retains positive evidence across an empty scan without hiding an unknown id', () => {
     const empty = retainHiddenSessions({ groups: [], hiddenSessionIds: [] }, hidden)
     expect(empty.hiddenSessionIds).toEqual(['H', 'J'])

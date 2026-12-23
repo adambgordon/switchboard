@@ -42,7 +42,12 @@ import {
   type WindowInit
 } from '../shared/types'
 import { parseTabDragPayload } from '../shared/tabDrag'
-import { EMPTY_SESSION_INDEX, retainHiddenSessions, visibleTabDrag } from '../shared/sessionVisibility'
+import {
+  EMPTY_SESSION_INDEX,
+  retainHiddenSessions,
+  unavailableSessionIndex,
+  visibleTabDrag
+} from '../shared/sessionVisibility'
 import {
   BoundTabReservations,
   retireInitialTabClaim,
@@ -1086,7 +1091,7 @@ export function registerIpc(): void {
   void listAgents()
 
   // --- conversations (read-only) ---
-  ipcMain.handle(IPC.sessionsList, () => conversationIndex.get().catch(() => ({ ...EMPTY_SESSION_INDEX, hiddenSessionIds: [...hiddenSessionIds] })))
+  ipcMain.handle(IPC.sessionsList, () => conversationIndex.get().catch(() => unavailableSessionIndex(hiddenSessionIds)))
   ipcMain.handle(IPC.sessionsGet, async (_e, sessionId: string, revision: string) => {
     await conversationIndex.get()
     if (isHidden(sessionId)) return null

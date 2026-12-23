@@ -240,8 +240,11 @@ export interface TranscriptReply {
 export interface ConversationIndexSnapshot {
   groups: ConversationGroup[]
   hiddenSessionIds: string[]
-  /** Codex conversations Switchboard could not read in full. Absent when there are none. */
-  codexGap?: CodexGap
+  /**
+   * Codex conversations Switchboard could not read in full. Absent when there are none, and `unknown`
+   * when Codex's index could not be read and no earlier pass had an answer.
+   */
+  codexGap?: CodexGap | 'unknown'
 }
 
 /**

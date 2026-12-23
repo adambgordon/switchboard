@@ -487,8 +487,9 @@ describe.skipIf(!DatabaseSync)('indexConversations Codex coverage', () => {
       const previous = { missing: 4, partial: 1 }
       const kept = await indexConversations(path.join(root, 'no-claude'), codexRoot, undefined, { previousCodexGap: previous })
       expect(kept.codexGap).toEqual(previous)
-      const none = await indexConversations(path.join(root, 'no-claude'), codexRoot)
-      expect(none.codexGap).toBeUndefined()
+      // With no earlier answer the gap is unknown, never a false "none".
+      const unknown = await indexConversations(path.join(root, 'no-claude'), codexRoot)
+      expect(unknown.codexGap).toBe('unknown')
     } finally {
       await rm(root, { recursive: true, force: true })
     }

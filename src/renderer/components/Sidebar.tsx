@@ -33,7 +33,7 @@ interface Props {
   /** True during the initial conversation index, before the model is populated. */
   loading: boolean
   /** Codex conversations that could not be read, announced above the rows when there are any. */
-  codexGap?: CodexGap | null
+  codexGap?: CodexGap | 'unknown' | null
   /** Opens Preferences on its Help page, from the notice about unreadable Codex conversations. */
   onOpenHelp?: () => void
   /** Conversations another window holds tabs for — those rows say so in their hover, since clicking

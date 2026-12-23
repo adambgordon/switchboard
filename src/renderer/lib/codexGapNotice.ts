@@ -19,11 +19,13 @@ export function parseDismissedAt(raw: string | null): number | null {
  * Whether the notice shows for `count`, and the dismissal to keep. A dismissal holds while the count
  * stays at or below the count it was made at, so the notice returns only when more conversations
  * become unreadable. It is forgotten once nothing is unreadable, so a later gap is announced afresh.
+ * A null count is unknown: nothing shows and the dismissal is kept.
  */
 export function codexGapNotice(
-  count: number,
+  count: number | null,
   dismissedAt: number | null
 ): { show: boolean; dismissedAt: number | null } {
+  if (count === null) return { show: false, dismissedAt }
   if (count <= 0) return { show: false, dismissedAt: null }
   return { show: dismissedAt === null || count > dismissedAt, dismissedAt }
 }

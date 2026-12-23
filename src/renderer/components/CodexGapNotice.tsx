@@ -9,9 +9,15 @@ import { Close } from './icons'
  * sit outside the selectable text, so selecting all of it copies only the two lines. Mount it only once
  * the index has run, because a count of 0 forgets the dismissal.
  */
-export default function CodexGapNotice({ gap, onOpenHelp }: { gap: CodexGap | null; onOpenHelp?: () => void }) {
-  const notice = useCodexGapNotice(gap ? gap.missing + gap.partial : 0)
-  if (!gap || !notice.show) return null
+export default function CodexGapNotice({
+  gap,
+  onOpenHelp
+}: {
+  gap: CodexGap | 'unknown' | null
+  onOpenHelp?: () => void
+}) {
+  const notice = useCodexGapNotice(gap === 'unknown' ? null : gap ? gap.missing + gap.partial : 0)
+  if (!gap || gap === 'unknown' || !notice.show) return null
   const [summary, detail] = codexGapMessage(gap)
   return (
     <div className="sb-rail-notice" role="status">

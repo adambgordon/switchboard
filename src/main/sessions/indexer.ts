@@ -225,11 +225,11 @@ export function codexCoverageGap(
 async function indexCodexMetas(
   root: string,
   resolve: MetaResolver,
-  previousGap: CodexGap | null
+  previousGap: CodexGap | 'unknown' | null
 ): Promise<{
   metas: ConversationMeta[]
   hiddenSessionIds: string[]
-  gap: CodexGap | null
+  gap: CodexGap | 'unknown' | null
 }> {
   const files = await listCodexRollouts(root)
   const metas = await mapWithConcurrency(files, CONCURRENCY, (f) => resolve('codex', f))
@@ -265,8 +265,9 @@ async function indexCodexMetas(
   }
   const listed = new Set(files.map(sessionIdFromPath))
   // An index that could not be read says nothing about which conversations are missing, so the last
-  // answer stands rather than a false "none", which would also forget the notice's dismissal.
-  const gap = read ? codexCoverageGap(threads, listed, out, Date.now()) : previousGap
+  // answer stands, or "unknown" when there is none, rather than a false "none", which would also
+  // forget the notice's dismissal.
+  const gap = read ? codexCoverageGap(threads, listed, out, Date.now()) : previousGap ?? 'unknown'
   return { metas: out, hiddenSessionIds, gap }
 }
 
@@ -292,7 +293,7 @@ export interface IndexOptions {
    */
   resolveMeta?: MetaResolver
   /** The Codex gap the last pass reported, repeated when this pass cannot read Codex's index. */
-  previousCodexGap?: CodexGap | null
+  previousCodexGap?: CodexGap | 'unknown' | null
 }
 
 /** Metadata for one listed session file of the given agent; null when it has none. */
