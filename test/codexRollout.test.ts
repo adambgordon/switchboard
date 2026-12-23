@@ -121,7 +121,7 @@ describe('decompressRollout', () => {
     expect(decompressRollout(zstdCompressSync(text)).equals(text)).toBe(true)
   })
 
-  it('round-trips a frame large enough to carry a window descriptor, as real rollouts do', () => {
+  it('round-trips a frame large enough to carry a window descriptor, as large rollouts do', () => {
     const text = Buffer.from(noisyText(4 * 1024 * 1024))
     const frame = zstdCompressSync(text)
     expect(frame[4] & 0x20).toBe(0)
