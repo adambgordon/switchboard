@@ -30,7 +30,10 @@ import '@renderer/styles/rail.css'
 window.auditErrors = []
 window.addEventListener('error', (event) => window.auditErrors.push(event.message))
 window.addEventListener('unhandledrejection', (event) => window.auditErrors.push(String(event.reason)))
-window.api = new Proxy({}, { get: () => () => undefined })
+// Shaped like the real preload: an `on…` subscription returns its unsubscribe, which an unmount calls,
+// and any other call resolves to null, as an invoke does.
+const isSubscription = (name) => typeof name === 'string' && /^on[A-Z]/.test(name)
+window.api = new Proxy({}, { get: (_target, name) => (isSubscription(name) ? () => () => {} : () => Promise.resolve(null)) })
 window.dropCalls = []
 window.selectCalls = []
 // Commands chosen from a menu opened on picked rows: { action, ids } with the ids the command acts on.
