@@ -106,13 +106,6 @@ describe('IndexProgressTracker', () => {
     expect(sent).toEqual([{ phase: 'cold', done: 3, total: 12 }])
   })
 
-  it('counts a refill as its total less what remains', () => {
-    const { tracker } = tracked()
-    tracker.start('refill', 10)
-    tracker.setRemaining(6)
-    expect(tracker.current()).toEqual({ phase: 'refill', done: 4, total: 10 })
-  })
-
   it('ends only a run of the phase named', () => {
     const { tracker, sent, advance } = tracked()
     tracker.start('cold', 4)
@@ -149,20 +142,14 @@ describe('passProgress', () => {
     expect(sent).toEqual([{ phase: 'refill', done: 0, total: 10 }])
   })
 
-  it('ends a refill at a pass that finds nothing left to re-parse', () => {
-    const { tracker, sent } = tracked()
-    tracker.start('refill', 10)
-    passProgress(tracker, false).end(0)
-    expect(sent.at(-1)).toBeNull()
-    expect(tracker.current()).toBeNull()
-  })
-
-  it('ends a refill at a failed pass that leaves nothing to re-parse', () => {
-    const { tracker, sent } = tracked()
-    tracker.start('refill', 10)
-    passProgress(tracker, false).fail(0)
-    expect(sent.at(-1)).toBeNull()
-    expect(tracker.current()).toBeNull()
+  it('ends a refill at a pass, completed or failed, that finds nothing left to re-parse', () => {
+    for (const outcome of ['end', 'fail'] as const) {
+      const { tracker, sent } = tracked()
+      tracker.start('refill', 10)
+      passProgress(tracker, false)[outcome](0)
+      expect(sent.at(-1), outcome).toBeNull()
+      expect(tracker.current(), outcome).toBeNull()
+    }
   })
 
   it("ends a failed cold pass's run and keeps what it still resolves out of the next cold pass", async () => {

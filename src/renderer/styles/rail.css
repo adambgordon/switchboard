@@ -75,7 +75,8 @@
    first row never moves. Above the divider, which it covers while shown. --live, not the recolorable
    --dot. Width is a compositor-only scaleX. When the run ends it fills, then fades: the fill plus the
    delayed fade must fit in FINISH_MS (lib/indexProgressBar.ts), when the bar is removed. Reduced motion
-   turns both transitions off globally, so the bar jumps and leaves at once. */
+   zeroes transition durations but not delays, so the bar jumps full, holds for the fade's delay, then
+   leaves at once. */
 .sb-index-bar {
   position: absolute;
   z-index: 1;

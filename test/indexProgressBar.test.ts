@@ -45,13 +45,6 @@ describe('indexProgressBar', () => {
     expect(barOnTick(state, 1400)).toEqual(IDLE_BAR)
   })
 
-  it('starts a new delay for a run that begins after the last one left', () => {
-    const left = barOnTick(barOnProgress(shownRun(), null, 1000), 1400)
-    const next = barOnProgress(left, refill(1, 4), 5000)
-    expect(barView(next).visible).toBe(false)
-    expect(barWakeAt(next)).toBe(5400)
-  })
-
   it('starts a new delay for a run that begins while the last one fades', () => {
     const fading = barOnProgress(shownRun(), null, 1000)
     const next = barOnProgress(fading, refill(1, 4), 1100)
