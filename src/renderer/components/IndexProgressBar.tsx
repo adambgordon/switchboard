@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { startSnapshotSync } from '../lib/snapshotSync'
-import { barOnProgress, barOnTick, barView, barWakeAt, IDLE_BAR } from '../lib/indexProgressBar'
+import { barOnProgress, barOnWake, barView, barWakeAt, IDLE_BAR } from '../lib/indexProgressBar'
 
 /**
  * A thin bar over the rail head's bottom edge while Switchboard indexes many conversations at once.
@@ -20,9 +20,8 @@ export default function IndexProgressBar() {
   const wakeAt = barWakeAt(bar)
   useEffect(() => {
     if (wakeAt === null) return
-    // The timer is due at wakeAt, so the tick is never earlier, even if the timer fires a hair early.
     const timer = setTimeout(
-      () => setBar((state) => barOnTick(state, Math.max(performance.now(), wakeAt))),
+      () => setBar((state) => barOnWake(state, wakeAt, performance.now())),
       Math.max(0, wakeAt - performance.now())
     )
     return () => clearTimeout(timer)

@@ -704,8 +704,7 @@ const conversationIndex = new LatestTask(
         onListed: progress.onListed
       })
     } catch (err) {
-      // A later pass would still be cold and start a run of its own, but none may come.
-      indexProgress.finish('cold')
+      progress.fail(store.pendingCount())
       throw err
     }
     // Only a pass that completed may close the launch window and forget unlisted files.

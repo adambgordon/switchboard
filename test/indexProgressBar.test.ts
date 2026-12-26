@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   barOnProgress,
   barOnTick,
+  barOnWake,
   barView,
   barWakeAt,
   IDLE_BAR,
@@ -56,6 +57,23 @@ describe('indexProgressBar', () => {
     const next = barOnProgress(fading, refill(1, 4), 1100)
     expect(barView(next)).toEqual({ visible: false, fraction: 0.25, finishing: false })
     expect(barWakeAt(next)).toBe(1500)
+  })
+
+  it('acts on a tick at exactly the time barWakeAt names', () => {
+    // Adding the delay to this start and subtracting it again comes out under the delay.
+    const start = 112.30000000000001
+    const running = barOnProgress(IDLE_BAR, refill(1, 4), start)
+    const shown = barOnTick(running, barWakeAt(running)!)
+    expect(barView(shown).visible).toBe(true)
+    const ending = barOnProgress(shown, null, start)
+    expect(barOnTick(ending, barWakeAt(ending)!)).toEqual(IDLE_BAR)
+  })
+
+  it('acts on a timer that fires a little before it is due', () => {
+    const running = barOnProgress(IDLE_BAR, refill(1, 4), 0)
+    expect(barView(barOnWake(running, 400, 399.8)).visible).toBe(true)
+    const ending = barOnProgress(shownRun(), null, 1000)
+    expect(barOnWake(ending, 1400, 1399.8)).toEqual(IDLE_BAR)
   })
 
   it('reads a run with no files as empty', () => {

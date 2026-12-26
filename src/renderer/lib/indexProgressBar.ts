@@ -40,11 +40,24 @@ export function barOnProgress(state: BarState, progress: IndexProgress | null, n
   return running ? { ...state, fraction } : { startedAt: now, fraction, shown: false, endedAt: null }
 }
 
-/** Advance the clock to `now`: show a run that has lasted long enough, remove one done finishing. */
+/**
+ * Advance the clock to `now`: show a run that has lasted long enough, remove one done finishing. Each
+ * deadline is the sum `barWakeAt` returns, because a tick at exactly that time must act, and
+ * `now - start` can come out a hair under the delay in floating point.
+ */
 export function barOnTick(state: BarState, now: number): BarState {
-  if (state.endedAt !== null) return now - state.endedAt >= FINISH_MS ? IDLE_BAR : state
-  if (state.startedAt !== null && !state.shown && now - state.startedAt >= SHOW_DELAY_MS) return { ...state, shown: true }
+  if (state.endedAt !== null) return now >= state.endedAt + FINISH_MS ? IDLE_BAR : state
+  if (state.startedAt !== null && !state.shown && now >= state.startedAt + SHOW_DELAY_MS) return { ...state, shown: true }
   return state
+}
+
+/**
+ * The timer set for `wakeAt` fired at `now`. A timer can fire a little before it is due, and a tick
+ * before the deadline changes nothing, so no new timer would be set. The tick is therefore taken no
+ * earlier than `wakeAt`.
+ */
+export function barOnWake(state: BarState, wakeAt: number, now: number): BarState {
+  return barOnTick(state, Math.max(now, wakeAt))
 }
 
 /** When `barOnTick` next has something to do, or null when only a push can change the bar. */

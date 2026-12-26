@@ -38,16 +38,16 @@ function manualTimers() {
   return { timers, advance }
 }
 
-function tracked() {
+function tracked(intervalMs = 100) {
   const clock = manualTimers()
   const sent: (IndexProgress | null)[] = []
-  const tracker = new IndexProgressTracker((p) => sent.push(p), clock.timers, 100)
+  const tracker = new IndexProgressTracker((p) => sent.push(p), clock.timers, intervalMs)
   return { tracker, sent, advance: clock.advance }
 }
 
 describe('IndexProgressTracker', () => {
   it("sends a run's first state at once and coalesces the states after it to one per interval", () => {
-    const { tracker, sent, advance } = tracked()
+    const { tracker, sent, advance } = tracked(150)
     tracker.start('refill', 10)
     expect(sent).toEqual([{ phase: 'refill', done: 0, total: 10 }])
     tracker.setRemaining(9)
@@ -55,29 +55,42 @@ describe('IndexProgressTracker', () => {
     tracker.setRemaining(8)
     advance(40)
     tracker.setRemaining(7)
+    advance(99)
     expect(sent).toHaveLength(1)
-    advance(50)
+    advance(1)
     expect(sent).toEqual([
       { phase: 'refill', done: 0, total: 10 },
       { phase: 'refill', done: 3, total: 10 }
     ])
-    advance(500)
+    tracker.setRemaining(6)
+    advance(50)
+    tracker.setRemaining(5)
+    advance(99)
     expect(sent).toHaveLength(2)
+    advance(1)
+    expect(sent.at(-1)).toEqual({ phase: 'refill', done: 5, total: 10 })
+    advance(120)
+    tracker.setRemaining(4)
+    expect(sent).toHaveLength(3)
+    advance(30)
+    expect(sent.at(-1)).toEqual({ phase: 'refill', done: 6, total: 10 })
+    advance(500)
+    expect(sent).toHaveLength(4)
   })
 
-  it('sends the full state and the end at once, even inside an interval', () => {
+  it('sends the full state at once, even inside an interval, in place of the send it was coalescing', () => {
     const { tracker, sent, advance } = tracked()
     tracker.start('refill', 3)
     tracker.setRemaining(2)
     tracker.setRemaining(0)
+    expect(sent.at(-1)).toEqual({ phase: 'refill', done: 3, total: 3 })
+    advance(500)
     tracker.finish('refill')
     expect(sent).toEqual([
       { phase: 'refill', done: 0, total: 3 },
       { phase: 'refill', done: 3, total: 3 },
       null
     ])
-    advance(500)
-    expect(sent).toHaveLength(3)
   })
 
   it('publishes a cold run only once every listing is in, then with their sum', () => {
@@ -103,9 +116,9 @@ describe('IndexProgressTracker', () => {
   it('ends only a run of the phase named', () => {
     const { tracker, sent, advance } = tracked()
     tracker.start('cold', 4)
+    tracker.advance()
     tracker.finish('refill')
     advance(100)
-    tracker.advance()
     expect(sent).toEqual([
       { phase: 'cold', done: 0, total: 4 },
       { phase: 'cold', done: 1, total: 4 }
@@ -142,6 +155,32 @@ describe('passProgress', () => {
     passProgress(tracker, false).end(0)
     expect(sent.at(-1)).toBeNull()
     expect(tracker.current()).toBeNull()
+  })
+
+  it('ends a refill at a failed pass that leaves nothing to re-parse', () => {
+    const { tracker, sent } = tracked()
+    tracker.start('refill', 10)
+    passProgress(tracker, false).fail(0)
+    expect(sent.at(-1)).toBeNull()
+    expect(tracker.current()).toBeNull()
+  })
+
+  it("ends a failed cold pass's run and keeps what it still resolves out of the next cold pass", async () => {
+    const { tracker, sent } = tracked()
+    const failed = passProgress(tracker, true)
+    failed.onListed?.('claude', 2)
+    failed.onListed?.('codex', 1)
+    let settle!: () => void
+    const late = failed.track(new Promise<void>((resolve) => (settle = resolve)))
+    failed.fail(0)
+    expect(sent).toEqual([{ phase: 'cold', done: 0, total: 3 }, null])
+    const retry = passProgress(tracker, true)
+    retry.onListed?.('claude', 4)
+    failed.onListed?.('codex', 5)
+    retry.onListed?.('codex', 1)
+    settle()
+    await late
+    expect(tracker.current()).toEqual({ phase: 'cold', done: 0, total: 5 })
   })
 
   it('counts every listing and resolved file of a cold pass, and leaves its end to the caller', async () => {

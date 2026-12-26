@@ -135,6 +135,12 @@ export interface PassProgress {
    * because a re-parse can be dropped without its completion callback.
    */
   end(pendingCount: number): void
+  /**
+   * Called instead of `end` when the pass fails. A warm pass ends a refill as `end` does. A cold pass
+   * ends its run, because the next cold pass may never come, and stops counting the files it is still
+   * resolving, because they would land in the next cold pass's run.
+   */
+  fail(pendingCount: number): void
 }
 
 /**
@@ -145,16 +151,23 @@ export function passProgress(tracker: IndexProgressTracker, cold: boolean): Pass
   const end = (pendingCount: number): void => {
     if (pendingCount === 0) tracker.finish('refill')
   }
-  if (!cold) return { track: (resolution) => resolution, end }
+  if (!cold) return { track: (resolution) => resolution, end, fail: end }
   tracker.start('cold', 0, Object.keys(AGENTS).length)
+  let failed = false
   return {
-    onListed: (_agent, count) => tracker.addTotal(count),
+    onListed: (_agent, count) => {
+      if (!failed) tracker.addTotal(count)
+    },
     track: (resolution) =>
       resolution.then((value) => {
-        tracker.advance()
+        if (!failed) tracker.advance()
         return value
       }),
-    end
+    end,
+    fail: () => {
+      failed = true
+      tracker.finish('cold')
+    }
   }
 }
 
