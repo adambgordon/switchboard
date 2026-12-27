@@ -72,6 +72,19 @@ describe('readCodexSessionNames', () => {
     ])
     expect(readCodexSessionNames(home).size).toBe(0)
   })
+
+  it('skips a line that parses to null', () => {
+    const home = freshHome()
+    writeIndex(home, [
+      { id: 'id-a', thread_name: 'Before', updated_at: '2026-01-01T00:00:00Z' },
+      'null',
+      { id: 'id-b', thread_name: 'After', updated_at: '2026-01-01T00:00:00Z' }
+    ])
+    const names = readCodexSessionNames(home)
+    expect(names.get('id-a')).toBe('Before')
+    expect(names.get('id-b')).toBe('After')
+    expect(names.size).toBe(2)
+  })
 })
 
 describe('resolveCodexTitle', () => {

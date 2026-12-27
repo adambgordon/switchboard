@@ -44,12 +44,15 @@ export function readCodexSessionNames(home: string = defaultCodexHome()): Map<st
   for (const line of text.split('\n')) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    let entry: { id?: unknown; thread_name?: unknown }
+    let entry: { id?: unknown; thread_name?: unknown } | null
     try {
       entry = JSON.parse(trimmed)
     } catch {
       continue // tolerate a partial/corrupt line
     }
+    // A `null` line is valid JSON, and reading its fields would throw and fail the whole index. Other
+    // non-object values read as having no id and are skipped below.
+    if (entry === null) continue
     if (typeof entry.id !== 'string') continue
     const name = typeof entry.thread_name === 'string' ? entry.thread_name : ''
     // Newest-wins: a later line overrides; an empty name clears (so we fall back to the auto title).

@@ -53,6 +53,13 @@ describe('createRenameProtocol', () => {
     expect(step.send).toEqual([])
   })
 
+  it('ignores a stdout line that parses to null', () => {
+    const p = createRenameProtocol(TID, NAME)
+    const step = p.next(null)
+    expect(step.done).toBeUndefined()
+    expect(step.send).toEqual([])
+  })
+
   it('ignores a name-updated notification echoed back by the server', () => {
     const p = createRenameProtocol(TID, NAME)
     const step = p.next({ method: 'thread/name/updated', params: { threadId: TID, threadName: NAME } })

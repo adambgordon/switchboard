@@ -40,7 +40,7 @@ export interface RenameProtocol {
   /** Messages to send immediately once the channel is open. */
   start(): RpcMessage[]
   /** Feed one parsed server message; returns messages to send next and any terminal outcome. */
-  next(msg: RpcMessage): ProtocolStep
+  next(msg: RpcMessage | null): ProtocolStep
 }
 
 function describeError(err: unknown): string {
@@ -64,6 +64,8 @@ export function createRenameProtocol(threadId: string, name: string): RenameProt
       return [{ id: 1, method: 'initialize', params: { clientInfo: CLIENT_INFO } }]
     },
     next(msg) {
+      // A stdout line of `null` is valid JSON, and reading its fields would throw out of the stream handler.
+      if (msg === null) return { send: [] }
       const isResponse = msg.result !== undefined || msg.error !== undefined
       if (msg.id === 1 && isResponse) {
         if (msg.error !== undefined) return { send: [], done: 'error', error: describeError(msg.error) }
@@ -125,7 +127,7 @@ export function renameCodexThread(threadId: string, name: string): Promise<void>
         const line = buf.slice(0, nl).trim()
         buf = buf.slice(nl + 1)
         if (!line) continue
-        let msg: RpcMessage
+        let msg: RpcMessage | null
         try {
           msg = JSON.parse(line)
         } catch {

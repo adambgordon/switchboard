@@ -90,6 +90,11 @@ describe('load / save round-trip', () => {
     expect(loadWindowState(dir)).toBeNull()
   })
 
+  it('returns null when the file holds JSON null', () => {
+    writeFileSync(join(dir, 'window-state.json'), 'null')
+    expect(loadWindowState(dir)).toBeNull()
+  })
+
   it('drops x/y when only one coordinate is present', () => {
     writeFileSync(join(dir, 'window-state.json'), JSON.stringify({ x: 10, width: 800, height: 600 }))
     expect(loadWindowState(dir)).toEqual({ width: 800, height: 600 })
