@@ -64,7 +64,7 @@ export function createRenameProtocol(threadId: string, name: string): RenameProt
       return [{ id: 1, method: 'initialize', params: { clientInfo: CLIENT_INFO } }]
     },
     next(msg) {
-      // A stdout line of `null` is valid JSON; reading its fields would throw out of the stream handler.
+      // A stdout line of `null` is valid JSON, and reading its fields would throw out of the stream handler.
       if (msg === null) return { send: [] }
       const isResponse = msg.result !== undefined || msg.error !== undefined
       if (msg.id === 1 && isResponse) {
