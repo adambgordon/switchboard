@@ -40,12 +40,14 @@ const FILE = 'window-state.json'
  * to defaults. Width and height are required; x/y are kept only if both parse.
  */
 export function loadWindowState(dir: string): WindowState | null {
-  let parsed: Partial<WindowState>
+  let parsed: Partial<WindowState> | null
   try {
     parsed = JSON.parse(readFileSync(join(dir, FILE), 'utf8'))
   } catch {
     return null
   }
+  // `null` is valid JSON, and reading its fields would throw before the window opens.
+  if (parsed === null) return null
   if (typeof parsed.width !== 'number' || typeof parsed.height !== 'number') return null
   const state: WindowState = { width: parsed.width, height: parsed.height }
   if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
