@@ -92,9 +92,11 @@ describe('MetaStore — first ever launch', () => {
     const b = writeSession('b.jsonl', 'B')
     const rec = recordingExtract()
     const s = store('fp1', rec.extract)
+    expect(s.isCold()).toBe(true)
     expect(await pass(s, [a, b])).toEqual(['A', 'B'])
     expect(rec.calls.map((c) => c.priority)).toEqual(['foreground', 'foreground'])
     expect(s.pendingCount()).toBe(0)
+    expect(s.isCold()).toBe(false)
   })
 })
 
@@ -107,6 +109,7 @@ describe('MetaStore — relaunch with the same parsers', () => {
 
     const rec = recordingExtract()
     const second = store('fp1', rec.extract)
+    expect(second.isCold()).toBe(false)
     expect(await pass(second, [a])).toEqual(['A'])
     expect(rec.calls).toEqual([])
     expect(second.pendingCount()).toBe(0)

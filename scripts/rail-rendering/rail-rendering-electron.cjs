@@ -2603,8 +2603,10 @@ app.whenReady().then(async () => {
       await js(`document.head.insertAdjacentHTML('beforeend', '<style>.sb-rail-body .sb-row.selected { --rail-ink: var(--ink) !important; }</style>')`)
     }
     await settle(100)
-    const booted = await js("({ rail: !!document.querySelector('.sb-rail-body'), errors: window.auditErrors })")
+    const booted = await js("({ rail: !!document.querySelector('.sb-rail-body'), progressbar: !!document.querySelector('.sb-rail-head [role=\"progressbar\"]'), errors: window.auditErrors })")
     if (!booted.rail) throw new Error('fixture did not render the rail: ' + JSON.stringify(booted.errors))
+    // The fixture reports no index run, so the head must hold no progress bar.
+    if (booted.progressbar) throw new Error('the rail head shows an index progress bar with no index run')
     for (const theme of THEMES) {
       ctx = { theme }
       for (const zoom of GEOMETRY_ZOOMS) {

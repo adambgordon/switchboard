@@ -256,6 +256,17 @@ export interface CodexGap {
   partial: number
 }
 
+/**
+ * An index run that parses many session files: `cold` is the first index with nothing cached, which
+ * the first conversation list waits on, and `refill` is the background re-parse of files answered from
+ * an outdated cache. `done` and `total` count files.
+ */
+export interface IndexProgress {
+  phase: 'cold' | 'refill'
+  done: number
+  total: number
+}
+
 export interface ConversationGroup {
   /** Absolute cwd; the grouping key. */
   cwd: string
@@ -425,6 +436,8 @@ export const IPC = {
   transcriptGrew: 'sessions:transcriptGrew', // push: a live session's file changed, ahead of the index
   sessionsRename: 'sessions:rename', // renderer -> main: set/clear a conversation's custom title
   sessionsChanged: 'sessions:changed', // push
+  indexProgressGet: 'index:progressGet',
+  indexProgressChanged: 'index:progressChanged', // push (IndexProgress | null)
   ptyResume: 'pty:resume',
   ptyStartNew: 'pty:startNew',
   ptyInput: 'pty:input',
@@ -681,6 +694,10 @@ export interface SwitchboardApi {
   onTranscriptGrew(cb: (sessionId: string, revision: string) => void): () => void
   /** Subscribe to live re-indexes (file watcher). Returns an unsubscribe fn. */
   onSessionsChanged(cb: (snapshot: ConversationIndexSnapshot) => void): () => void
+  /** The index run in progress, or null when none is. */
+  getIndexProgress(): Promise<IndexProgress | null>
+  /** Subscribe to index-run progress; null means the run ended. Returns an unsubscribe fn. */
+  onIndexProgress(cb: (progress: IndexProgress | null) => void): () => void
   /**
    * Set a conversation's title by appending Claude Code's own `custom-title` line to its JSONL
    * (the same mechanism as `/rename`) — so the rename is real and survives into `claude --resume`.

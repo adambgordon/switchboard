@@ -95,6 +95,19 @@ async function listSessionFiles(dir: string): Promise<string[]> {
   }
 }
 
+/** Every Claude Code session file under the projects root; [] if the root is missing. */
+async function listClaudeFiles(root: string): Promise<string[]> {
+  try {
+    const rootStat = await stat(root)
+    if (!rootStat.isDirectory()) return []
+  } catch {
+    return []
+  }
+  const projectDirs = await listProjectDirs(root)
+  const fileLists = await Promise.all(projectDirs.map((dir) => listSessionFiles(dir)))
+  return fileLists.flat()
+}
+
 /** extractMeta that swallows any unexpected error into null (extra safety). */
 async function safeExtractMeta(filePath: string): Promise<ConversationMeta | null> {
   try {
@@ -164,17 +177,13 @@ function labelForCwd(cwd: string): string {
  * ones are left out of this pass only, never added to the sticky hidden set, because an interactive
  * resume turns one into a real conversation that must reappear. [] if the root is missing.
  */
-async function indexClaudeMetas(root: string, resolve: MetaResolver): Promise<ConversationMeta[]> {
-  try {
-    const rootStat = await stat(root)
-    if (!rootStat.isDirectory()) return []
-  } catch {
-    return []
-  }
-
-  const projectDirs = await listProjectDirs(root)
-  const fileLists = await Promise.all(projectDirs.map((dir) => listSessionFiles(dir)))
-  const allFiles = fileLists.flat()
+async function indexClaudeMetas(
+  root: string,
+  resolve: MetaResolver,
+  onListed?: ListingObserver
+): Promise<ConversationMeta[]> {
+  const allFiles = await listClaudeFiles(root)
+  onListed?.('claude', allFiles.length)
   const metas = await mapWithConcurrency(allFiles, CONCURRENCY, (f) => resolve('claude', f))
 
   const out: ConversationMeta[] = []
@@ -225,13 +234,15 @@ export function codexCoverageGap(
 async function indexCodexMetas(
   root: string,
   resolve: MetaResolver,
-  previousGap: CodexGap | 'unknown' | null
+  previousGap: CodexGap | 'unknown' | null,
+  onListed?: ListingObserver
 ): Promise<{
   metas: ConversationMeta[]
   hiddenSessionIds: string[]
   gap: CodexGap | 'unknown' | null
 }> {
   const files = await listCodexRollouts(root)
+  onListed?.('codex', files.length)
   const metas = await mapWithConcurrency(files, CONCURRENCY, (f) => resolve('codex', f))
 
   // Consult Codex's own stores once per pass (both reads are cheap — a tiny SQLite table and a small
@@ -300,7 +311,14 @@ export interface IndexOptions {
   resolveMeta?: MetaResolver
   /** The Codex gap the last pass reported, repeated when this pass cannot read Codex's index. */
   previousCodexGap?: CodexGap | 'unknown' | null
+  /**
+   * Told how many session files each agent has, once per agent per pass, as soon as that agent's
+   * files are listed and before they are resolved. The two agents list concurrently.
+   */
+  onListed?: ListingObserver
 }
+
+export type ListingObserver = (agent: AgentKind, count: number) => void
 
 /** Metadata for one listed session file of the given agent; null when it has none. */
 export type MetaResolver = (agent: AgentKind, filePath: string) => Promise<ConversationMeta | null>
@@ -417,8 +435,8 @@ export async function indexConversations(
     ((agent, f) => extractWithCache(f, fileCache, agent === 'claude' ? safeExtractMeta : safeExtractCodexMeta))
 
   const [claudeMetas, codex] = await Promise.all([
-    indexClaudeMetas(claudeRoot, resolve),
-    indexCodexMetas(codexSessionsRoot, resolve, options.previousCodexGap ?? null)
+    indexClaudeMetas(claudeRoot, resolve, options.onListed),
+    indexCodexMetas(codexSessionsRoot, resolve, options.previousCodexGap ?? null, options.onListed)
   ])
 
   const groups = new Map<string, ConversationMeta[]>()

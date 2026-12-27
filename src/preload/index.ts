@@ -15,6 +15,8 @@ const api: SwitchboardApi = {
   getTranscriptTail: (id, revision, have) => ipcRenderer.invoke(IPC.sessionsGetTail, id, revision, have),
   onTranscriptGrew: (cb) => subscribe(IPC.transcriptGrew, cb as never),
   onSessionsChanged: (cb) => subscribe(IPC.sessionsChanged, cb as never),
+  getIndexProgress: () => ipcRenderer.invoke(IPC.indexProgressGet),
+  onIndexProgress: (cb) => subscribe(IPC.indexProgressChanged, cb as never),
   renameConversation: (id, title) => ipcRenderer.invoke(IPC.sessionsRename, id, title),
 
   resume: (sessionId, cwd, agent, title) => ipcRenderer.invoke(IPC.ptyResume, sessionId, cwd, agent, title),

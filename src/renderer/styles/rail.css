@@ -71,6 +71,30 @@
 .sb-rail-head.scrolled::after {
   border-bottom-color: var(--rule);
 }
+/* Index progress, an overlay on the head's bottom edge like the divider, so it adds no height and the
+   first row never moves. Above the divider, which it covers while shown. --live, not the recolorable
+   --dot. Width is a compositor-only scaleX. When the run ends it fills, then fades: the fill plus the
+   delayed fade must fit in FINISH_MS (lib/indexProgressBar.ts), when the bar is removed. Reduced motion
+   zeroes transition durations but not delays, so the bar jumps full, holds for the fade's delay, then
+   leaves at once. */
+.sb-index-bar {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--live);
+  transform-origin: left center;
+  pointer-events: none;
+  transition: transform var(--dur-fast) linear;
+}
+.sb-index-bar.finishing {
+  opacity: 0;
+  transition:
+    transform var(--dur-fast) var(--ease),
+    opacity var(--dur) var(--ease) var(--dur-fast);
+}
 /* This row sets the rail's intrinsic minimum. The search field and scrolling list take the available
    width, so opening search or loading a long conversation title leaves that minimum alone. */
 .sb-rail-sub-row,
